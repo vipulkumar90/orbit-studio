@@ -1,0 +1,627 @@
+import { copyAt, penShare, pose, radii, REACH, turnsOf, wheelStops, type Curve } from './curve'
+import { PAPER, isDark, LIMITS, type Layer, type Place } from './model'
+import { drawGears, drawGrid, drawLayer, inkDistance, layerReach, setPen, sizeHandle, strokeCurve, type Grip } from './paint'
+import { nudgeParam } from './params'
+import { cancelEdit, editCurve, editLayer, editTeeth, get, inkShown, keepInk, live, onProgress, set, setDirection, setProgress, subscribe, type State } from './store'
+
+const TAU = Math.PI * 2
+/** Paper units that must fit on screen from the centre out, ring included. */
+const FRAME = 445
+const ZOOM = [0.3, 12] as const
+const INTRO_STOP = 0.35
+/** Pixels of dragging that cover a setting's whole range in gesture mode. */
+const GESTURE_SPAN = 700
+const PULSE_MS = 700
+
+export interface Insets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface Stage {
+  setInsets(i: Insets): void
+  zoomBy(factor: number): void
+  fit(): void
+  /** Turns the wheel by some degrees, for the keyboard. */
+  turn(degrees: number): void
+  dispose(): void
+}
+
+type Drag =
+  | { kind: 'wheel'; angle: number; time: number; before: number }
+  /** Pressed on the pen: the first move decides between sliding it and turning the wheel. */
+  | { kind: 'pen?'; x: number; y: number; angle: number }
+  | { kind: 'pen' }
+  | { kind: 'size' }
+  | { kind: 'shape'; x: number; y: number; from: Curve }
+  | { kind: 'pan' }
+  | { kind: 'move'; id: string; dx: number; dy: number }
+  | { kind: 'rotate'; id: string; offset: number }
+  | { kind: 'scale'; id: string; ratio: number }
+
+const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v))
+const isDrawing = (s: State) => s.tool === 'draw' || s.tool === 'presets'
+const wrap = (a: number) => a - TAU * Math.round(a / TAU)
+
+export const paperOf = (s: State) => s.art.paper ?? PAPER[s.theme]
+export const layerOf = (s: State): Layer | undefined => s.art.layers.find((l) => l.id === s.selected)
+
+/** Seconds a full drawing takes at normal speed: long curves speed up so none of them drags on. */
+function duration(s: State) {
+  const { curve } = s.art
+  return clamp(turnsOf(curve) * curve.repeat * 1.3, [5, 16])
+}
+
+export function createStage(canvas: HTMLCanvasElement): Stage {
+  const ctx = canvas.getContext('2d')!
+  const base = document.createElement('canvas')
+  const baseCtx = base.getContext('2d')!
+  const wet = document.createElement('canvas')
+  const wetCtx = wet.getContext('2d')!
+  const ghost = document.createElement('canvas')
+  const ghostCtx = ghost.getContext('2d')!
+  const calm = matchMedia('(prefers-reduced-motion: reduce)')
+
+  let width = 0
+  let height = 0
+  let dpr = 1
+  let insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 }
+  // The camera eases to where the insets want it. pan and zoom are the user's own offsets.
+  let cam: { x: number; y: number; fit: number } | null = null
+  let pan = { x: 0, y: 0 }
+  let zoom = 1
+
+  const target = () => {
+    const w = Math.max(80, width - insets.left - insets.right)
+    const h = Math.max(80, height - insets.top - insets.bottom)
+    return { x: insets.left + w / 2, y: insets.top + h / 2, fit: Math.min(w, h) / (FRAME * 2) }
+  }
+  const scale = () => cam!.fit * zoom
+  const toPaper = (x: number, y: number) => ({
+    x: (x - cam!.x - pan.x) / scale(),
+    y: (y - cam!.y - pan.y) / scale(),
+  })
+  const aim = (c: CanvasRenderingContext2D) =>
+    c.setTransform(scale() * dpr, 0, 0, scale() * dpr, (cam!.x + pan.x) * dpr, (cam!.y + pan.y) * dpr)
+
+  // --- Drawing ---
+
+  let baseKey: unknown[] = []
+  let ghostKey: unknown[] = []
+  let wetKey: unknown[] = []
+  let wetTo = 0
+  const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i])
+  const wipe = (c: CanvasRenderingContext2D) => {
+    c.setTransform(1, 0, 0, 1, 0, 0)
+    c.clearRect(0, 0, canvas.width, canvas.height)
+  }
+
+  /** Paper, grid and finished layers. Redrawn only when one of them changes. */
+  function paintBase(s: State, view: number[]) {
+    const layers = live.replay === null ? s.art.layers : null
+    const paper = paperOf(s)
+    const key = [paper, layers, s.grid, ...view]
+    if (same(key, baseKey)) return
+    baseKey = key
+    baseCtx.setTransform(1, 0, 0, 1, 0, 0)
+    baseCtx.fillStyle = paper
+    baseCtx.fillRect(0, 0, base.width, base.height)
+    aim(baseCtx)
+    if (s.grid) drawGrid(baseCtx, paper, 1 / scale())
+    // shortcut: every visible layer is restroked while one is being dragged; give the dragged layer
+    // its own canvas if big artworks start to stutter.
+    layers?.forEach((l) => l.visible && drawLayer(baseCtx, l))
+  }
+
+  /** The finished curve, faint. It has its own canvas so shape changes never restroke the layers. */
+  function paintGhost(s: State, view: number[]) {
+    const key = [s.art.curve, s.art.style, ...view]
+    if (!same(key, ghostKey)) {
+      ghostKey = key
+      wipe(ghostCtx)
+      aim(ghostCtx)
+      setPen(ghostCtx, s.art.style, s.art.curve)
+      strokeCurve(ghostCtx, s.art.curve, 0, 1)
+    }
+    const faint = isDark(paperOf(s)) ? 0.26 : 0.2
+    ctx.globalAlpha = s.mode === 'gesture' ? 0.6 : faint
+    ctx.drawImage(ghost, 0, 0)
+    ctx.globalAlpha = 1
+  }
+
+  /** A closed curve swells once and fades, like ink settling. */
+  function paintPulse() {
+    const { layer, at } = live.closed!
+    const t = (performance.now() - at) / PULSE_MS
+    if (t >= 1 || calm.matches) {
+      live.closed = null
+      return
+    }
+    const ease = 1 - (1 - t) ** 3
+    ctx.save()
+    aim(ctx)
+    ctx.globalAlpha = 0.55 * (1 - t)
+    const width = layer.style.width * (1 + ease * 3)
+    drawLayer(ctx, { ...layer, scale: layer.scale * (1 + ease * 0.045), style: { ...layer.style, width, line: 'solid' } })
+    ctx.restore()
+  }
+
+  /** Ink of the current curve. Only the newest stretch is added, so long curves stay smooth. */
+  function paintWet(s: State, view: number[]) {
+    const { curve, style } = s.art
+    const key = [curve, style, ...view]
+    if (!same(key, wetKey) || live.progress < wetTo || style.line !== 'solid') {
+      wipe(wetCtx)
+      wetTo = 0
+      wetKey = key
+    }
+    if (live.progress === wetTo) return
+    aim(wetCtx)
+    setPen(wetCtx, style, curve)
+    strokeCurve(wetCtx, curve, wetTo, live.progress)
+    wetTo = live.progress
+  }
+
+  function paintReplay(s: State) {
+    const layers = s.art.layers.filter((l) => l.visible)
+    aim(ctx)
+    const t = live.replay! * layers.length
+    layers.forEach((l, i) => t > i && drawLayer(ctx, l, l.extent * Math.min(1, t - i)))
+  }
+
+  function paintSelection(l: Layer, handles: boolean, paper: string) {
+    const px = 1 / scale()
+    const { rim, spin, size } = handlesOf(l)
+    ctx.lineWidth = px * 1.5
+    ctx.strokeStyle = isDark(paper) ? '#7CC4B8' : '#1F6F66'
+    ctx.fillStyle = paper
+    ctx.setLineDash([])
+    ctx.beginPath()
+    ctx.arc(l.x, l.y, rim, 0, TAU)
+    ctx.stroke()
+    if (!handles) return
+    for (const h of [spin, size]) {
+      ctx.beginPath()
+      ctx.arc(h.x, h.y, px * 9, 0, TAU)
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.beginPath()
+    ctx.arc(spin.x, spin.y, px * 4, -2.4, 1.8)
+    ctx.moveTo(size.x - px * 3.5, size.y + px * 3.5)
+    ctx.lineTo(size.x + px * 3.5, size.y - px * 3.5)
+    ctx.stroke()
+  }
+
+  /** The turn handle follows the layer's rotation; the size handle stays at the lower right. */
+  function handlesOf(l: Layer) {
+    const rim = layerReach(l) + 8 / scale()
+    const a = ((l.rot - 90) * Math.PI) / 180
+    // Slide the size handle away when the turn handle would cover it.
+    const b = Math.abs(wrap(a - Math.PI / 4)) < 0.4 ? Math.PI / 4 + 0.8 : Math.PI / 4
+    const at = (angle: number) => ({ x: l.x + rim * Math.cos(angle), y: l.y + rim * Math.sin(angle) })
+    return { rim, spin: at(a), size: at(b) }
+  }
+
+  function paint() {
+    const s = get()
+    const view = [cam!.x + pan.x, cam!.y + pan.y, scale(), canvas.width, canvas.height]
+    paintBase(s, view)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.drawImage(base, 0, 0)
+    if (live.replay !== null) return paintReplay(s)
+    const drawing = isDrawing(s)
+    if (drawing && s.pending && (s.ghost || s.mode === 'gesture')) paintGhost(s, view)
+    if (inkShown() > 0) {
+      paintWet(s, view)
+      ctx.drawImage(wet, 0, 0)
+    }
+    if (live.closed) paintPulse()
+    aim(ctx)
+    if (s.gears && drawing && s.mode !== 'gesture' && !(s.bare && s.playing)) {
+      const { curve, style } = s.art
+      const grip = drag?.kind === 'wheel' || drag?.kind === 'pen' || drag?.kind === 'size' ? drag.kind : hover
+      const handles = s.mode === 'hand' && drag?.kind !== 'wheel' && !live.spin
+      drawGears(ctx, curve, pose(curve, live.progress), paperOf(s), style.ink2 ?? style.ink, 1 / scale(), grip, handles)
+    }
+    const picked = layerOf(s)
+    if (picked && !drawing) {
+      paintSelection(picked, s.tool === 'transform', paperOf(s))
+    }
+  }
+
+  // --- Clock ---
+
+  let frame = 0
+  let last = 0
+  const wake = () => {
+    if (!frame && width) frame = requestAnimationFrame(tick)
+  }
+
+  function advance(dt: number, s: State) {
+    if (live.replay !== null) {
+      const count = s.art.layers.filter((l) => l.visible).length
+      live.replay += (dt * s.speed) / Math.max(1, count * 4)
+      if (live.replay >= 1 || !count) live.replay = null
+      return true
+    }
+    if (s.playing) {
+      if (live.hold > 0) {
+        live.hold -= dt
+        if (live.hold <= 0) setProgress(s.reverse ? 1 : 0)
+        return true
+      }
+      setProgress(live.progress + ((s.reverse ? -1 : 1) * dt * s.speed) / duration(s))
+      if (s.hint && live.progress >= INTRO_STOP) {
+        setProgress(INTRO_STOP)
+        set({ playing: false, mode: 'hand' })
+      }
+      if (live.progress === (s.reverse ? 0 : 1)) {
+        if (s.loop) live.hold = 0.7
+        else if (s.reverse) set({ playing: false })
+        else keepInk()
+      }
+      return true
+    } else if (live.spin && drag?.kind !== 'wheel') {
+      setProgress(live.progress + live.spin * dt)
+      live.spin *= Math.exp(-dt * 1.6)
+      if (Math.abs(live.spin) * duration(s) < 0.02 || live.progress === 0) live.spin = 0
+    } else return false
+    if (live.progress >= 1) keepInk()
+    return true
+  }
+
+  function tick(now: number) {
+    // A resize paints directly, so drop any frame already queued or two loops would run.
+    cancelAnimationFrame(frame)
+    frame = 0
+    // Long gaps (a hidden tab) count as one short step.
+    const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016)
+    const to = target()
+    let busy = false
+    if (!cam || calm.matches) cam = to
+    else {
+      const k = 1 - Math.exp(-dt * 14)
+      const far = Math.abs(to.x - cam.x) + Math.abs(to.y - cam.y) + Math.abs(to.fit - cam.fit) * 900
+      if (far > 0.4) {
+        cam = {
+          x: cam.x + (to.x - cam.x) * k,
+          y: cam.y + (to.y - cam.y) * k,
+          fit: cam.fit + (to.fit - cam.fit) * k,
+        }
+        busy = true
+      } else cam = to
+    }
+    busy = advance(dt, get()) || live.closed !== null || busy
+    paint()
+    last = busy ? now : 0
+    if (busy) wake()
+  }
+
+  // --- Pointers ---
+
+  let drag: Drag | null = null
+  /** Part of the toy under an idle mouse. */
+  let hover: Grip | null = null
+  const pointers = new Map<number, { x: number; y: number }>()
+
+  const point = (e: PointerEvent | WheelEvent) => {
+    const box = canvas.getBoundingClientRect()
+    return { x: e.clientX - box.left, y: e.clientY - box.top }
+  }
+
+  function zoomAt(x: number, y: number, factor: number) {
+    const next = clamp(zoom * factor, ZOOM)
+    const f = next / zoom
+    pan = { x: x - cam!.x - (x - cam!.x - pan.x) * f, y: y - cam!.y - (y - cam!.y - pan.y) * f }
+    zoom = next
+    wake()
+  }
+
+  function hit(x: number, y: number, tolerance: number): Layer | undefined {
+    const p = toPaper(x, y)
+    return get().art.layers.findLast(
+      (l) =>
+        l.visible &&
+        Math.hypot(p.x - l.x, p.y - l.y) < layerReach(l) + tolerance / scale() &&
+        inkDistance(l, p.x, p.y) < tolerance / scale(),
+    )
+  }
+
+  /** The pen or size handle within reach of a paper point, whichever is nearer. */
+  function gripAt(s: State, p: { x: number; y: number }, near: number): 'pen' | 'size' | null {
+    if (s.mode !== 'hand' || !s.gears) return null
+    const at = pose(s.art.curve, live.progress)
+    const handle = sizeHandle(s.art.curve, at)
+    const pen = Math.hypot(p.x - at.x, p.y - at.y) * scale()
+    const size = Math.hypot(p.x - handle.x, p.y - handle.y) * scale()
+    if (Math.min(pen, size) > near) return null
+    return pen <= size ? 'pen' : 'size'
+  }
+
+  function slidePen(p: { x: number; y: number }) {
+    const { art, snap } = get()
+    const { curve } = art
+    const at = pose(curve, live.progress)
+    const along = (p.x - at.cx) * Math.cos(at.spin) + (p.y - at.cy) * Math.sin(at.spin)
+    const share = penShare(curve, copyAt(curve, live.progress).copy)
+    const step = snap ? 0.05 : 0.01
+    const pen = clamp(Math.round(along / radii(curve).r / share / step) * step, LIMITS.pen)
+    if (Math.abs(pen - curve.pen) > 1e-6) editCurve({ pen: Number(pen.toFixed(2)) }, 'pen')
+  }
+
+  function sizeWheel(p: { x: number; y: number }) {
+    const { art, snap } = get()
+    const { curve } = art
+    const { angle } = sizeHandle(curve, pose(curve, live.progress))
+    const along = p.x * Math.cos(angle) + p.y * Math.sin(angle)
+    const full = REACH * curve.size
+    // Inverse of sizeHandle: which wheel puts the handle under the pointer?
+    const ratio = curve.mode === 'inside' ? (1 - along / full) / 2 : (full / Math.max(1, along) - 1) / 2
+    const wanted = clamp(ratio * curve.ring, [LIMITS.wheel[0], curve.ring - 1])
+    const stops = snap ? wheelStops(curve) : []
+    const wheel = stops.length > 4
+      ? stops.reduce((a, b) => (Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a))
+      : Math.round(wanted)
+    if (wheel !== curve.wheel) editTeeth({ wheel }, 'wheel')
+  }
+
+  function bendShape(at: { x: number; y: number }, d: { x: number; y: number; from: Curve }) {
+    const { dragX, dragY } = get()
+    const patch = {
+      ...(dragX && nudgeParam(d.from, dragX, (at.x - d.x) / GESTURE_SPAN)),
+      ...(dragY && nudgeParam(d.from, dragY, (d.y - at.y) / GESTURE_SPAN)),
+    }
+    editCurve({ ...d.from, ...patch }, 'shape')
+  }
+
+  function begin(e: PointerEvent, at: { x: number; y: number }): Drag {
+    const s = get()
+    const p = toPaper(at.x, at.y)
+    if (e.button === 1 || e.shiftKey) return { kind: 'pan' }
+    const near = e.pointerType === 'mouse' ? 8 : 18
+    if (isDrawing(s)) {
+      live.spin = 0
+      live.hold = 0
+      live.replay = null
+      if (s.mode === 'gesture') {
+        set({ hint: false, pending: true })
+        return { kind: 'shape', ...at, from: s.art.curve }
+      }
+      const grip = gripAt(s, p, near + 8)
+      // Grabbing the toy while it plays takes over by hand.
+      set({ mode: 'hand', playing: false, hint: false, pending: true })
+      const angle = Math.atan2(p.y, p.x)
+      if (grip === 'pen') return { kind: 'pen?', ...at, angle }
+      if (grip === 'size') return { kind: 'size' }
+      return { kind: 'wheel', angle, time: e.timeStamp, before: live.progress }
+    }
+    const picked = layerOf(s)
+    if (picked && s.tool === 'transform') {
+      const { spin, size } = handlesOf(picked)
+      const reach = (near + 8) / scale()
+      if (Math.hypot(p.x - spin.x, p.y - spin.y) < reach) {
+        const a = (Math.atan2(p.y - picked.y, p.x - picked.x) * 180) / Math.PI
+        return { kind: 'rotate', id: picked.id, offset: picked.rot - a }
+      }
+      if (Math.hypot(p.x - size.x, p.y - size.y) < reach) {
+        return { kind: 'scale', id: picked.id, ratio: picked.scale / Math.hypot(p.x - picked.x, p.y - picked.y) }
+      }
+    }
+    // Ink under the pointer wins. Otherwise a drag inside the selected circle still moves it.
+    const found = hit(at.x, at.y, near)
+    const inside = picked && Math.hypot(p.x - picked.x, p.y - picked.y) < layerReach(picked)
+    const l = found ?? (inside ? picked : undefined)
+    set({ selected: l?.id ?? null })
+    return l ? { kind: 'move', id: l.id, dx: l.x - p.x, dy: l.y - p.y } : { kind: 'pan' }
+  }
+
+  function turnWheel(delta: number) {
+    if (live.progress === 0 && delta) setDirection(delta > 0 ? 1 : -1)
+    const { curve } = get().art
+    const step = (delta * curve.dir) / (TAU * turnsOf(curve) * curve.repeat)
+    setProgress(live.progress + step)
+    return step
+  }
+
+  function down(e: PointerEvent) {
+    if (!cam || e.button === 2) return
+    canvas.setPointerCapture(e.pointerId)
+    const at = point(e)
+    pointers.set(e.pointerId, at)
+    if (pointers.size === 1) drag = begin(e, at)
+    else if (pointers.size === 2) {
+      // A second finger means pan or zoom, so take back what the first one just did.
+      if (drag?.kind === 'wheel') setProgress(drag.before)
+      if (drag?.kind === 'pen') cancelEdit('pen')
+      if (drag?.kind === 'size') cancelEdit('wheel')
+      if (drag?.kind === 'shape') cancelEdit('shape')
+      drag = null
+      live.spin = 0
+    }
+    wake()
+  }
+
+  function move(e: PointerEvent) {
+    const was = pointers.get(e.pointerId)
+    const at = point(e)
+    if (!was) {
+      const s = get()
+      const over = cam && isDrawing(s) ? gripAt(s, toPaper(at.x, at.y), 16) : null
+      if (over !== hover) {
+        hover = over
+        canvas.style.cursor = over ? 'pointer' : ''
+        wake()
+      }
+      return
+    }
+    pointers.set(e.pointerId, at)
+    if (pointers.size === 2) {
+      const other = [...pointers].find(([id]) => id !== e.pointerId)![1]
+      if (isDrawing(get()) && get().mode === 'gesture') {
+        // Two fingers hold the artwork itself here; the canvas stays put.
+        const { curve } = get().art
+        const grow = Math.hypot(at.x - other.x, at.y - other.y) / Math.max(10, Math.hypot(was.x - other.x, was.y - other.y))
+        const turn = wrap(Math.atan2(at.y - other.y, at.x - other.x) - Math.atan2(was.y - other.y, was.x - other.x))
+        const start = curve.start + (turn * 180) / Math.PI
+        editCurve({ size: clamp(curve.size * grow, LIMITS.size), start: start - 360 * Math.round(start / 360) }, 'hold')
+        return
+      }
+      const mid = { x: (at.x + other.x) / 2, y: (at.y + other.y) / 2 }
+      pan = { x: pan.x + (at.x - was.x) / 2, y: pan.y + (at.y - was.y) / 2 }
+      const before = Math.hypot(was.x - other.x, was.y - other.y)
+      const now = Math.hypot(at.x - other.x, at.y - other.y)
+      if (before > 10 && now > 10) zoomAt(mid.x, mid.y, now / before)
+      wake()
+      return
+    }
+    if (!drag) return
+    const p = toPaper(at.x, at.y)
+    if (drag.kind === 'pan') {
+      pan = { x: pan.x + at.x - was.x, y: pan.y + at.y - was.y }
+    } else if (drag.kind === 'pen?') {
+      const mx = at.x - drag.x
+      const my = at.y - drag.y
+      const far = Math.hypot(mx, my)
+      if (far < 6) return
+      const { spin } = pose(get().art.curve, live.progress)
+      const slides = Math.abs(mx * Math.cos(spin) + my * Math.sin(spin)) > far * 0.75
+      drag = slides
+        ? { kind: 'pen' }
+        : { kind: 'wheel', angle: drag.angle, time: e.timeStamp, before: live.progress }
+    } else if (drag.kind === 'pen') {
+      slidePen(p)
+    } else if (drag.kind === 'size') {
+      sizeWheel(p)
+    } else if (drag.kind === 'shape') {
+      bendShape(at, drag)
+    } else if (drag.kind === 'wheel') {
+      // Fast swipes arrive bundled. Unpacking them keeps a quick half turn from reading as backwards.
+      let delta = 0
+      for (const step of e.getCoalescedEvents?.() ?? []) {
+        const s = point(step)
+        const q = toPaper(s.x, s.y)
+        const a = Math.atan2(q.y, q.x)
+        delta += wrap(a - drag.angle)
+        drag.angle = a
+      }
+      const angle = Math.atan2(p.y, p.x)
+      delta += wrap(angle - drag.angle)
+      drag.angle = angle
+      // Close to the centre a tiny move is a huge turn, so ignore it.
+      if (Math.hypot(p.x, p.y) * scale() > 14) {
+        const step = turnWheel(delta)
+        const dt = Math.max(0.004, (e.timeStamp - drag.time) / 1000)
+        live.spin = live.spin * 0.6 + (step / dt) * 0.4
+      }
+      drag.time = e.timeStamp
+      if (live.progress >= 1) {
+        keepInk()
+        drag = null
+      }
+    } else {
+      const l = get().art.layers.find((x) => x.id === (drag as { id: string }).id)
+      if (!l) return
+      let to: Partial<Place>
+      if (drag.kind === 'move') to = { x: p.x + drag.dx, y: p.y + drag.dy }
+      else if (drag.kind === 'scale') {
+        to = { scale: clamp(drag.ratio * Math.hypot(p.x - l.x, p.y - l.y), LIMITS.scale) }
+      } else {
+        const deg = drag.offset + (Math.atan2(p.y - l.y, p.x - l.x) * 180) / Math.PI
+        to = { rot: Math.round(deg - 360 * Math.round(deg / 360)) }
+      }
+      editLayer(l.id, to, drag.kind)
+    }
+    wake()
+  }
+
+  function up(e: PointerEvent) {
+    if (!pointers.delete(e.pointerId)) return
+    if (drag?.kind === 'wheel') {
+      // A pause before letting go means stop, not flick.
+      if (calm.matches || e.type === 'pointercancel' || e.timeStamp - drag.time > 60) live.spin = 0
+      const s = get()
+      const { curve } = s.art
+      // With snapping on, a curve that is all but closed clicks shut.
+      if (s.snap && (1 - live.progress) * turnsOf(curve) * curve.repeat < 8 / 360) {
+        setProgress(1)
+        keepInk()
+      }
+      const limit = 3 / duration(s)
+      live.spin = clamp(live.spin, [-limit, limit])
+    }
+    drag = null
+    wake()
+  }
+
+  function wheel(e: WheelEvent) {
+    e.preventDefault()
+    if (!cam) return
+    const at = point(e)
+    // Mouse wheels jump in big vertical steps and zoom. Trackpads scroll finely and pan.
+    const mouse = e.deltaMode !== 0 || (e.deltaX === 0 && Math.abs(e.deltaY) >= 80)
+    if (e.ctrlKey || e.metaKey) zoomAt(at.x, at.y, Math.exp(clamp(-e.deltaY, [-60, 60]) * 0.01))
+    else if (mouse) zoomAt(at.x, at.y, e.deltaY < 0 ? 1.15 : 1 / 1.15)
+    else {
+      pan = { x: pan.x - e.deltaX, y: pan.y - e.deltaY }
+      wake()
+    }
+  }
+
+  const resize = new ResizeObserver(() => {
+    const box = canvas.getBoundingClientRect()
+    dpr = Math.min(2, devicePixelRatio || 1)
+    width = box.width
+    height = box.height
+    for (const c of [canvas, base, ghost, wet]) {
+      c.width = Math.round(width * dpr)
+      c.height = Math.round(height * dpr)
+    }
+    cam = null
+    baseKey = ghostKey = wetKey = []
+    // Paint now: resizing blanks the canvas and waiting a frame would flash.
+    if (width) tick(performance.now())
+  })
+  resize.observe(canvas)
+  canvas.addEventListener('pointerdown', down)
+  canvas.addEventListener('pointermove', move)
+  canvas.addEventListener('pointerup', up)
+  canvas.addEventListener('pointercancel', up)
+  canvas.addEventListener('wheel', wheel, { passive: false })
+  const unsubscribe = [subscribe(wake), onProgress(wake)]
+
+  return {
+    setInsets(i) {
+      insets = i
+      wake()
+    },
+    zoomBy(factor) {
+      if (cam) zoomAt(cam.x, cam.y, factor)
+    },
+    fit() {
+      pan = { x: 0, y: 0 }
+      zoom = 1
+      wake()
+    },
+    turn(degrees) {
+      live.spin = 0
+      live.replay = null
+      set({ mode: 'hand', playing: false, hint: false, pending: true })
+      turnWheel((degrees * Math.PI) / 180)
+      if (live.progress >= 1) keepInk()
+      wake()
+    },
+    dispose() {
+      cancelAnimationFrame(frame)
+      resize.disconnect()
+      unsubscribe.forEach((off) => off())
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerup', up)
+      canvas.removeEventListener('pointercancel', up)
+      canvas.removeEventListener('wheel', wheel)
+    },
+  }
+}

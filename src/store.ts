@@ -1,0 +1,373 @@
+import { useSyncExternalStore } from 'react'
+import { carryProgress, type Curve } from './curve'
+import { HOME, MAX_LAYERS, PAPER, parseArt, type Art, type Layer, type Style } from './model'
+import type { Param } from './params'
+import { PRESETS } from './presets'
+
+export type Tool = 'select' | 'draw' | 'transform' | 'layers' | 'presets'
+export type Lang = 'en' | 'ja'
+export type Mode = 'hand' | 'auto' | 'gesture'
+export type Theme = 'light' | 'dark'
+
+export interface State {
+  art: Art
+  past: Art[]
+  future: Art[]
+  tool: Tool
+  /** Phone sheet or desktop panel. */
+  panel: boolean
+  selected: string | null
+  /** How the current curve gets drawn. */
+  mode: Mode
+  playing: boolean
+  reverse: boolean
+  loop: boolean
+  /** Pull pen and wheel to neat positions. */
+  snap: boolean
+  /** Settings that sideways and up-down drags change in gesture mode. */
+  dragX: Param | null
+  dragY: Param | null
+  /** Some ink of the current curve is on the paper. */
+  inking: boolean
+  /** The current curve still has to be drawn, so its ghost shows. */
+  pending: boolean
+  hint: boolean
+  speed: number
+  gears: boolean
+  /** Hide the gears while the drawing plays. */
+  bare: boolean
+  /** Only the artwork and playback controls. */
+  focus: boolean
+  ghost: boolean
+  grid: boolean
+  lang: Lang
+  theme: Theme
+  notice: 'cleared' | 'full' | null
+}
+
+const KEY = 'orbit-studio-art'
+const UNDO_STEPS = 100
+
+const store = {
+  read(key: string): string | null {
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return null
+    }
+  },
+  write(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      // Storage is full or blocked. The studio still works, it just cannot remember.
+    }
+  },
+}
+
+export const blankArt = (curve: Curve, style: Style): Art => ({ paper: null, layers: [], curve, style })
+
+const saved = parseArt(store.read(KEY))
+const root = typeof document === 'undefined' ? null : document.documentElement
+const calm = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const first = PRESETS[0]!
+
+let state: State = {
+  art: saved ?? blankArt(first.curve, first.style),
+  past: [],
+  future: [],
+  tool: 'draw',
+  panel: typeof innerWidth !== 'undefined' && innerWidth >= 900,
+  selected: null,
+  mode: !saved && !calm ? 'auto' : 'hand',
+  playing: !saved && !calm,
+  reverse: false,
+  loop: false,
+  snap: true,
+  dragX: 'twist',
+  dragY: 'pen',
+  inking: false,
+  pending: true,
+  hint: !saved,
+  speed: 1,
+  gears: true,
+  bare: false,
+  focus: false,
+  ghost: true,
+  grid: false,
+  lang: root?.lang === 'ja' ? 'ja' : 'en',
+  theme: root?.dataset.theme === 'dark' ? 'dark' : 'light',
+  notice: null,
+}
+
+/** Values that change every frame. They live outside React so drawing never waits for a render. */
+export const live = {
+  progress: 0,
+  /** Progress per second left over from a flick. */
+  spin: 0,
+  /** 0 to 1 while the whole artwork replays. */
+  replay: null as number | null,
+  /** Seconds left of the pause between loops. */
+  hold: 0,
+  /** The curve that just closed, and when, for its closing pulse. */
+  closed: null as { layer: Layer; at: number } | null,
+}
+
+/** Progress of the ink that is really on the paper. Gesture mode shows a preview, not ink. */
+export const inkShown = () => (state.mode === 'gesture' ? 0 : live.progress)
+
+const listeners = new Set<() => void>()
+export const subscribe = (fn: () => void) => {
+  listeners.add(fn)
+  return () => void listeners.delete(fn)
+}
+export const get = () => state
+export function set(patch: Partial<State>) {
+  state = { ...state, ...patch }
+  listeners.forEach((fn) => fn())
+}
+export const useStore = <T>(select: (s: State) => T): T =>
+  useSyncExternalStore(subscribe, () => select(state))
+
+const progressListeners = new Set<(p: number) => void>()
+export const onProgress = (fn: (p: number) => void) => {
+  progressListeners.add(fn)
+  return () => void progressListeners.delete(fn)
+}
+export function setProgress(p: number) {
+  live.progress = Math.min(1, Math.max(0, p))
+  const inking = live.progress > 0
+  if (inking !== state.inking || (inking && !state.pending)) {
+    set({ inking, pending: state.pending || inking })
+  }
+  progressListeners.forEach((fn) => fn(live.progress))
+}
+if (!saved && calm) setProgress(0.35)
+
+// --- Edits and undo ---
+
+let openKey: string | null = null
+/** Ends the current run of small edits, so the next one gets its own undo step. */
+export const seal = () => {
+  openKey = null
+}
+
+/** Changes the artwork. Calls that share a `key` before the next `seal` become one undo step. */
+export function edit(patch: Partial<Art>, key: string | null = null, extra: Partial<State> = {}) {
+  const merge = key !== null && key === openKey
+  openKey = key
+  set({
+    art: { ...state.art, ...patch },
+    past: merge ? state.past : [...state.past, state.art].slice(-UNDO_STEPS),
+    future: [],
+    notice: null,
+    ...extra,
+  })
+}
+
+/** Takes back the run of edits still open under `key`, as if it never happened. */
+export function cancelEdit(key: string) {
+  const art = state.past.at(-1)
+  if (openKey !== key || !art) return
+  openKey = null
+  set({ art, past: state.past.slice(0, -1) })
+}
+
+function stopMotion() {
+  live.spin = 0
+  live.hold = 0
+  live.replay = null
+}
+
+function travel(from: 'past' | 'future') {
+  seal()
+  stopMotion()
+  // Half-drawn ink is not in the undo list yet, so the first undo lifts it off the paper.
+  if (from === 'past' && live.progress > 0) {
+    set({ playing: false })
+    setProgress(0)
+    return
+  }
+  const art = state[from].at(-1)
+  if (!art) return
+  setProgress(0)
+  const to = from === 'past' ? 'future' : 'past'
+  set({
+    art,
+    [from]: state[from].slice(0, -1),
+    [to]: [...state[to], state.art],
+    playing: false,
+    pending: true,
+    notice: null,
+    selected: art.layers.some((l) => l.id === state.selected) ? state.selected : null,
+  })
+}
+export const undo = () => travel('past')
+export const redo = () => travel('future')
+
+export const newId = () => Math.random().toString(36).slice(2, 10)
+
+const canAdd = () => {
+  if (state.art.layers.length < MAX_LAYERS) return true
+  set({ notice: 'full', playing: false })
+  return false
+}
+
+/** Turns the ink drawn so far into a layer. */
+export function keepInk() {
+  const { art, theme } = state
+  if (inkShown() <= 0) return
+  stopMotion()
+  if (!canAdd()) return
+  const layer: Layer = {
+    ...HOME,
+    id: newId(),
+    curve: art.curve,
+    style: art.style,
+    extent: live.progress,
+    visible: true,
+  }
+  seal()
+  // The paper now belongs to the artwork, so a theme switch cannot hide its ink.
+  edit({ layers: [...art.layers, layer], paper: art.paper ?? PAPER[theme] })
+  if (layer.extent === 1) live.closed = { layer, at: performance.now() }
+  setProgress(0)
+  set({ playing: false, pending: false })
+}
+
+/** Draws the rest of the curve at once. */
+export function finish() {
+  if (state.mode === 'gesture') set({ mode: 'hand' })
+  setProgress(1)
+  keepInk()
+}
+
+export function newArt() {
+  seal()
+  stopMotion()
+  edit({ layers: [], paper: null })
+  setProgress(0)
+  set({ playing: false, pending: true, selected: null, notice: 'cleared', tool: 'draw' })
+}
+
+export const editCurve = (patch: Partial<Curve>, key: string | null = null) =>
+  edit({ curve: { ...state.art.curve, ...patch } }, key, { pending: true })
+
+/** Changes teeth without making the wheel jump to another part of the ring. */
+export function editTeeth(patch: Partial<Curve>, key: string) {
+  const before = state.art.curve
+  const progress = live.progress && carryProgress(before, { ...before, ...patch }, live.progress)
+  editCurve(patch, key)
+  if (progress !== live.progress) setProgress(progress)
+}
+
+/** Travel direction follows the first drag. It mirrors nothing visible, so it is not an undo step. */
+export function setDirection(dir: 1 | -1) {
+  const { art } = state
+  if (art.curve.dir !== dir) set({ art: { ...art, curve: { ...art.curve, dir } } })
+}
+
+export function editLayer(id: string, patch: Partial<Layer>, key: string | null = null) {
+  edit({ layers: state.art.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)) }, key)
+}
+
+export function removeLayer(id: string) {
+  seal()
+  edit({ layers: state.art.layers.filter((l) => l.id !== id) })
+  if (state.selected === id) set({ selected: null })
+}
+
+export function duplicateLayer(id: string) {
+  if (!canAdd()) return
+  const { layers } = state.art
+  const at = layers.findIndex((l) => l.id === id)
+  const source = layers[at]
+  if (!source) return
+  const copy = { ...source, id: newId(), x: source.x + 40, y: source.y + 40 }
+  seal()
+  edit({ layers: layers.toSpliced(at + 1, 0, copy) })
+  set({ selected: copy.id })
+}
+
+export function moveLayer(id: string, by: 1 | -1) {
+  const { layers } = state.art
+  const at = layers.findIndex((l) => l.id === id)
+  const to = at + by
+  if (at < 0 || to < 0 || to >= layers.length) return
+  seal()
+  edit({ layers: layers.toSpliced(at, 1).toSpliced(to, 0, layers[at]!) })
+}
+
+export function loadCurve(curve: Curve, style: Style) {
+  seal()
+  stopMotion()
+  edit({ curve, style }, null, { pending: true, hint: false })
+  setProgress(0)
+  // In gesture mode the new shape is there to be pulled about, not played.
+  if (state.mode !== 'gesture') set({ mode: 'auto', playing: true, reverse: false })
+}
+
+export function setMode(mode: Mode) {
+  stopMotion()
+  const drawing = state.tool === 'draw' || state.tool === 'presets'
+  set({ mode, playing: false, pending: true, hint: mode === 'gesture', tool: drawing ? state.tool : 'draw' })
+}
+
+const play = () => {
+  stopMotion()
+  // Playing backwards from an empty start means lifting off the finished curve.
+  if (state.reverse && live.progress === 0) setProgress(1)
+  set({ mode: 'auto', playing: true, hint: false, pending: true })
+}
+export const togglePlay = () => (state.playing ? set({ playing: false, hint: false }) : play())
+
+export function restart() {
+  setProgress(0)
+  if (state.mode === 'auto') play()
+  else stopMotion()
+}
+
+export function replay() {
+  stopMotion()
+  live.replay = 0
+  set({ playing: false, hint: false })
+}
+
+export function setTool(tool: Tool) {
+  seal()
+  const drawing = tool === 'draw' || tool === 'presets'
+  set({ tool, panel: true, playing: state.playing && drawing, hint: state.hint && drawing })
+  if (!drawing) live.spin = 0
+}
+
+export function setTheme(theme: Theme) {
+  if (root) root.dataset.theme = theme
+  store.write('orbit-studio-theme', theme)
+  set({ theme })
+}
+
+export function setLang(lang: Lang) {
+  if (root) root.lang = lang
+  store.write('orbit-studio-lang', lang)
+  set({ lang })
+}
+
+// --- Autosave ---
+
+if (typeof window !== 'undefined') {
+  let savedArt = state.art
+  let timer = 0
+  const save = () => {
+    if (state.art === savedArt) return
+    savedArt = state.art
+    store.write(KEY, JSON.stringify(savedArt))
+  }
+  subscribe(() => {
+    if (state.art === savedArt) return
+    clearTimeout(timer)
+    timer = window.setTimeout(save, 400)
+  })
+  addEventListener('pagehide', save)
+  addEventListener('pointerup', seal)
+  addEventListener('keyup', seal)
+}
