@@ -234,7 +234,10 @@ function child(
   rnd: Random,
 ): Design {
   const free = (['shape', 'loops', 'complexity'] as const).filter((p) => !locks.includes(p))
-  let curve: Curve = { ...base.curve, morph: null }
+  const { morph } = base.curve
+  // Relatives of a blend are blends too, a little nearer to one end or the other.
+  const t = morph && clamp(morph.t + sign(rnd) * (0.06 + 0.12 * rnd()), [0.05, 0.95])
+  let curve: Curve = { ...base.curve, morph: morph && { to: morph.to, t: tidy(t!, 0.01) } }
   if (strength === 'wild') {
     // A new family, then one twist of its own.
     const from = rnd()

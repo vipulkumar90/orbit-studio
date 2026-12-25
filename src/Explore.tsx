@@ -9,6 +9,7 @@ import {
   accident,
   choose,
   compare,
+  get,
   loadCurve,
   revisit,
   set,
@@ -35,6 +36,21 @@ function Variations() {
   const [right, setRight] = useState(0)
   const shown = generations[generation]
   const comparing = draft !== null && shown !== undefined
+  // On a phone the results would otherwise land below the edge of the sheet.
+  const results = useRef<HTMLUListElement>(null)
+  const newest = generations.at(-1)
+  const seen = useRef(newest)
+  useEffect(() => {
+    if (seen.current === newest) return
+    seen.current = newest
+    results.current?.scrollIntoView({ block: 'nearest' })
+  }, [newest])
+  useEffect(
+    () => () => {
+      if (get().draft) set({ draft: null })
+    },
+    [],
+  )
   const go = (to: number) => set({ generation: to, draft: null })
   return (
     <>
@@ -45,25 +61,6 @@ function Variations() {
         options={STRENGTHS.map((value) => ({ value, label: t.strengths[value] }))}
         onChange={(v) => set({ strength: v })}
       />
-      <div className="hold">
-        <span id="hold">{t.hold}</span>
-        <div className="chips" role="group" aria-labelledby="hold">
-          {PARTS.map((part) => {
-            const on = held.includes(part)
-            return (
-              <button
-                key={part}
-                type="button"
-                aria-pressed={on}
-                onClick={() => set({ held: on ? held.filter((p) => p !== part) : [...held, part] })}
-              >
-                <Icon name={on ? 'lock' : 'unlock'} />
-                {t.parts[part]}
-              </button>
-            )
-          })}
-        </div>
-      </div>
       <div className="makers">
         <button
           type="button"
@@ -101,7 +98,7 @@ function Variations() {
               onClick={() => go(generation + 1)}
             />
           </div>
-          <ul className="presets variations">
+          <ul className="presets variations" ref={results}>
             {shown.items.map((d, i) => (
               <li key={i}>
                 <button
@@ -149,9 +146,28 @@ function Variations() {
               </button>
             </div>
           )}
-          <Seed key={shown.seed} seed={shown.seed} />
         </>
       )}
+      <div className="hold">
+        <span id="hold">{t.hold}</span>
+        <div className="chips" role="group" aria-labelledby="hold">
+          {PARTS.map((part) => {
+            const on = held.includes(part)
+            return (
+              <button
+                key={part}
+                type="button"
+                aria-pressed={on}
+                onClick={() => set({ held: on ? held.filter((p) => p !== part) : [...held, part] })}
+              >
+                <Icon name={on ? 'lock' : 'unlock'} />
+                {t.parts[part]}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {shown && <Seed key={shown.seed} seed={shown.seed} />}
     </>
   )
 }

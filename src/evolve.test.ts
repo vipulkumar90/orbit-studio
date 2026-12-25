@@ -54,4 +54,12 @@ describe('evolve', () => {
       }
     }
   })
+
+  it('keeps a blend a blend', () => {
+    const curve = { ...parents[0]!.curve, morph: { to: parents[5]!.curve, t: 0.7 } }
+    for (const d of evolve({ curve, style }, 2, 'gentle', [], false)) {
+      expect(d.curve.morph!.to).toBe(parents[5]!.curve)
+      expect(Math.abs(d.curve.morph!.t - 0.7)).toBeLessThan(0.2)
+    }
+  })
 })

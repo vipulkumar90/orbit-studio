@@ -4,7 +4,7 @@ import { IconButton, pct, Slider, Thumb } from './controls'
 import { useText } from './i18n'
 import type { Style } from './model'
 import { PRESETS, SHAPES } from './presets'
-import { seal, useStore } from './store'
+import { get, seal, useStore } from './store'
 
 /** Seconds from one shape to the other. */
 const SWEEP = 4
@@ -74,6 +74,8 @@ function Blend(props: {
     let at = morph.t
     let way = at < 1 ? 1 : -1
     const step = (now: number) => {
+      // Undo should not be played over.
+      if (get().future.length) return setPlaying(false)
       at += (way * Math.min(50, now - last)) / 1000 / SWEEP
       last = now
       if (at >= 1 || at <= 0) way = at >= 1 ? -1 : 1

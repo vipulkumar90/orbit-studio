@@ -775,6 +775,14 @@ summary::after {
   display: grid;
   gap: 8px;
 }
+.sheet .makers {
+  grid-template-columns: 1fr 1fr;
+}
+.presets.variations {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 340px;
+  scroll-margin: 60px 0 12px;
+}
 .generations {
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -872,6 +880,11 @@ summary::after {
   stroke-width: 2.5px;
   cursor: grab;
   touch-action: none;
+}
+
+.toy .knot:focus-visible {
+  outline: none;
+  fill: var(--accent);
 }
 
 .timeline {

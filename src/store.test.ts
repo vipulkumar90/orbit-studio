@@ -29,6 +29,9 @@ import {
   editStyle,
   finishedLayer,
   accident,
+  compare,
+  restart,
+  togglePlay,
   applyDraft,
   choose,
   revisit,
@@ -417,4 +420,33 @@ describe('history', () => {
     revisit(get().at!)
     expect(get().art.clear).toBe(true)
   })
+
+  it('keeps the state from before a layer was deleted', () => {
+    drawOne()
+    drawOne()
+    removeLayer(get().art.layers[0]!.id)
+    expect(get().history.map((n) => n.art.layers.length)).toEqual([1, 2, 1])
+  })
+})
+
+describe('trying things out', () => {
+  it('steps aside as soon as drawing starts', () => {
+    drawOne()
+    const { curve, style } = get().art
+    for (const start of [togglePlay, restart, () => setProgress(0.2), () => setMode('auto')]) {
+      compare({ curve, style }, { curve, style })
+      expect(get().draft).toHaveLength(2)
+      start()
+      expect(get().draft).toBeNull()
+    }
+  })
+})
+
+it('always changes something when shuffling', () => {
+  const { colors } = PALETTES[3]!
+  for (let i = 0; i < 300; i++) {
+    const next = shuffle(colors, [false, true])
+    expect(next[0]).not.toBe(colors[0])
+    expect(next[1]).toBe(colors[1])
+  }
 })

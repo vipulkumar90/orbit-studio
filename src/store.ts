@@ -247,6 +247,8 @@ export const onProgress = (fn: (p: number) => void) => {
   return () => void progressListeners.delete(fn)
 }
 export function setProgress(p: number) {
+  // Anything being tried out would hide the ink.
+  if (state.draft) set({ draft: null })
   live.progress = Math.min(1, Math.max(0, p))
   const inking = live.progress > 0
   if (inking !== state.inking || (inking && !state.pending)) {
@@ -316,7 +318,7 @@ export function cancelEdit(key: string) {
 // --- History ---
 
 /** The state that was gone back to. Going on from it starts a branch, even if nothing followed it. */
-let revisited: string | null = null
+let revisited: string | null = state.at
 let noting: ReturnType<typeof setTimeout> | undefined
 
 function picture(art: Art): string {
@@ -376,6 +378,7 @@ function stopMotion() {
   live.spin = 0
   live.hold = 0
   live.replay = null
+  if (state.draft) set({ draft: null })
 }
 
 function travel(from: 'past' | 'future') {
@@ -531,8 +534,10 @@ export function editLayer(id: string, patch: Partial<Layer>, key: string | null 
 }
 
 export function removeLayer(id: string) {
+  note()
   seal()
   edit({ layers: state.art.layers.filter((l) => l.id !== id) })
+  note(true)
   if (state.selected === id) set({ selected: null })
 }
 
@@ -615,6 +620,7 @@ export function accident() {
 
 /** Shows the selected layer, or all of them, repeated around the paper. Nothing is changed yet. */
 export function tryPattern(pattern: Pattern | null) {
+  live.spin = 0
   const { selected, art } = state
   set({
     draft: art.layers.map((l) => (!selected || l.id === selected ? { ...l, pattern } : l)),
@@ -633,6 +639,7 @@ export function compare(left: Design, right: Design) {
     visible: true,
     pattern: null,
   })
+  stopMotion()
   set({ draft: [side(left, -212), side(right, 212)], playing: false })
 }
 

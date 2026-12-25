@@ -139,24 +139,37 @@ function build(waves: { cos: Float64Array; sin: Float64Array }, soft: number): T
 function fits(t: Track, s: TrackSpec): boolean {
   const r = (t.length * s.wheel) / s.ring
   const side = s.mode === 'inside' ? -r : r
+  const near = (r * SLACK) ** 2
   for (let i = 0; i < STEPS; i += 4) {
     const cx = t.x[i]! + side * Math.cos(t.face[i]!)
     const cy = t.y[i]! + side * Math.sin(t.face[i]!)
-    for (let j = 0; j < STEPS; j += 3)
-      if (Math.hypot(t.x[j]! - cx, t.y[j]! - cy) < r * SLACK) return false
+    for (let j = 0; j < STEPS; j += 3) {
+      // Math.hypot is several times slower, and this runs hundreds of thousands of times.
+      const dx = t.x[j]! - cx
+      const dy = t.y[j]! - cy
+      if (dx * dx + dy * dy < near) return false
+    }
   }
   return true
 }
 
 const tracks = new Map<string, Track>()
+/** The same by object, because a pose is asked for thousands of times per curve. */
+const known = new WeakMap<TrackSpec, Track>()
 
 /** The track for these settings, or null for a plain circle. Softened until the wheel fits. */
 export function trackOf(s: TrackSpec): Track | null {
   if (s.track === 'circle') return null
+  let track = known.get(s)
+  if (!track) known.set(s, (track = findTrack(s)))
+  return track
+}
+
+function findTrack(s: TrackSpec): Track {
   const shape = s.track === 'custom' ? s.knots.join() : `${s.sides} ${s.bend}`
   const key = `${s.track} ${shape} ${s.mode} ${(s.wheel / s.ring).toFixed(4)}`
-  const known = tracks.get(key)
-  if (known) return known
+  const same = tracks.get(key)
+  if (same) return same
   const waves = wavesOf(s)
   let soft = 0.0012
   let track = build(waves, soft)

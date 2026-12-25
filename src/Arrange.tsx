@@ -33,6 +33,16 @@ export function Arrange() {
           </button>
         ))}
       </div>
+      {trying && (
+        <div className="actions">
+          <button type="button" className="button strong" onClick={applyDraft}>
+            {t.apply}
+          </button>
+          <button type="button" className="button" onClick={() => set({ draft: null })}>
+            {t.cancel}
+          </button>
+        </div>
+      )}
       {pattern && (
         <>
           {pattern.kind === 'mirror' ? (
@@ -73,16 +83,6 @@ export function Arrange() {
             onChange={(fit) => change({ fit })}
           />
         </>
-      )}
-      {trying && (
-        <div className="actions">
-          <button type="button" className="button strong" onClick={applyDraft}>
-            {t.apply}
-          </button>
-          <button type="button" className="button" onClick={() => set({ draft: null })}>
-            {t.cancel}
-          </button>
-        </div>
       )}
     </div>
   )

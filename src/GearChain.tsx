@@ -3,7 +3,7 @@ import { petalsOf, pose, teethFor, turnOptions, turnsOf, type Curve, type Gear }
 import { deg, IconButton, pct, Segmented, Slider } from './controls'
 import { useText } from './i18n'
 import { LIMITS, MAX_GEARS } from './model'
-import { KNOTS, spotAt, trackOf, TRACKS } from './track'
+import { KNOTS, passedAt, spotAt, trackOf, TRACKS } from './track'
 
 const TAU = Math.PI * 2
 const NEW_GEAR: Gear = { size: 0.3, ratio: 3, laps: 2, pen: 0.8, phase: 0 }
@@ -254,7 +254,7 @@ function Picture(props: {
 }) {
   const t = useText()
   const { curve, part, onPart, onCurve } = props
-  const { p, outline, view } = useMemo(() => {
+  const { p, outline, dots, view } = useMemo(() => {
     const still = { ...curve, start: 0, size: 1, morph: null, points: 0 }
     const p = pose(still, 0)
     const track = trackOf(still)
@@ -265,7 +265,12 @@ function Picture(props: {
       return `${(y * p.R).toFixed(1)} ${(-x * p.R).toFixed(1)}`
     })
     const view = Math.max(p.R, Math.hypot(p.cx, p.cy) + p.r, Math.hypot(p.x, p.y)) + 16
-    return { p, outline: `M${pts.join('L')}Z`, view }
+    // The ring is scaled and softened to fit, so each dot sits where its outline really is.
+    const dots = Array.from({ length: KNOTS }, (_, i) => {
+      const spot = track && spotAt(track, passedAt(track, (i / KNOTS) * TAU))
+      return p.R * (spot ? Math.hypot(spot.x, spot.y) : 1)
+    })
+    return { p, dots, outline: `M${pts.join('L')}Z`, view }
   }, [curve])
   const drag = (i: number) => (e: PointerEvent<SVGCircleElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
@@ -273,7 +278,8 @@ function Picture(props: {
     const x = e.clientX - box.left - box.width / 2
     const y = e.clientY - box.top - box.height / 2
     const a = (i / KNOTS) * TAU - Math.PI / 2
-    setKnot(i, ((x * Math.cos(a) + y * Math.sin(a)) * 2 * view) / box.height / p.R)
+    const wanted = ((x * Math.cos(a) + y * Math.sin(a)) * 2 * view) / box.height
+    setKnot(i, (curve.knots[i]! * wanted) / dots[i]!)
   }
   const setKnot = (i: number, v: number) => {
     const [lo, hi] = LIMITS.knot
@@ -313,8 +319,8 @@ function Picture(props: {
               aria-valuemin={LIMITS.knot[0] * 100}
               aria-valuemax={100}
               aria-valuenow={Math.round(v * 100)}
-              cx={v * p.R * Math.cos(a)}
-              cy={v * p.R * Math.sin(a)}
+              cx={dots[i]! * Math.cos(a)}
+              cy={dots[i]! * Math.sin(a)}
               r={view / 15}
               onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
               onPointerMove={drag(i)}

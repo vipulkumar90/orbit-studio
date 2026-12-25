@@ -549,11 +549,12 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const p = toPaper(at.x, at.y)
     if (e.button === 1 || e.shiftKey) return { kind: 'pan' }
     const near = e.pointerType === 'mouse' ? 8 : 18
+    // While something is being tried out, dragging only looks around it.
+    if (s.draft) return { kind: 'pan' }
     if (isDrawing(s)) {
       live.spin = 0
       live.hold = 0
       live.replay = null
-      if (s.draft) set({ draft: null })
       if (s.mode === 'gesture') {
         set({ hint: false, pending: true })
         return { kind: 'shape', ...at, from: s.art.curve }

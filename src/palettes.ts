@@ -61,7 +61,8 @@ export const RAINBOW = ['#E2474B', '#EC9A2E', '#C9C234', '#3FAE6B', '#3A8FD6', '
 /** New colours for every slot that is not locked. They all come from one palette, so they get along. */
 export function shuffle(colors: string[], locked: boolean[]): string[] {
   const kept = colors.filter((_, i) => locked[i])
-  const source = pick(PALETTES).colors
+  // The palette already in use would change nothing.
+  const source = pick(PALETTES.filter((p) => p.colors.some((c) => !colors.includes(c)))).colors
   // Colours already in use go to the back of the queue.
   const fresh = source.filter((c) => !colors.includes(c)).sort(() => Math.random() - 0.5)
   const queue = [...fresh, ...source.filter((c) => colors.includes(c) && !kept.includes(c))]

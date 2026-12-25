@@ -353,8 +353,7 @@ function blendEnds(c: Curve, steps: number) {
 /** A few points of a curve, for judging it without keeping it. */
 export function sketch(c: Curve, count: number): { x: number; y: number }[] {
   return Array.from({ length: count + 1 }, (_, i) => {
-    const { copy, frac } = copyAt(c, i / count)
-    return plainTip(c, copy, frac)
+    return pose(c, i / count)
   })
 }
 
