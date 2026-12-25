@@ -1,5 +1,6 @@
-import { teethFor, type Curve } from './curve'
-import type { Style } from './model'
+import { PLAIN, teethFor, type Curve } from './curve'
+import { isDark, type Style } from './model'
+import { PALETTES } from './palettes'
 
 export interface Preset {
   id: string
@@ -8,20 +9,30 @@ export interface Preset {
   style: Style
 }
 
+const PEN: Style = {
+  fill: 'solid',
+  colors: ['#1F7DB0'],
+  cycles: 1,
+  alpha: 1,
+  material: 'ink',
+  width: 1.6,
+  line: 'solid',
+}
+
 function preset(
   id: string,
   en: string,
   ja: string,
   curve: Partial<Curve> & Pick<Curve, 'ring' | 'wheel' | 'pen'>,
   ink: string,
-  ink2: string | null,
+  edge: string,
   width = 1.6,
 ): Preset {
   return {
     id,
     name: { en, ja },
-    curve: { mode: 'inside', start: 0, repeat: 1, twist: 0, shrink: 0, size: 1, dir: 1, ...curve },
-    style: { ink, ink2, width, line: 'solid' },
+    curve: { ...PLAIN, ...curve },
+    style: { ...PEN, fill: 'blend', colors: [ink, edge], width },
   }
 }
 
@@ -125,29 +136,103 @@ export const PRESETS: Preset[] = [
   ),
 ]
 
+export interface Shape {
+  id: string
+  name: { en: string; ja: string }
+  curve: Curve
+}
+
+const shape = (
+  id: string,
+  en: string,
+  ja: string,
+  curve: Partial<Curve> & Pick<Curve, 'ring' | 'wheel' | 'pen'>,
+): Shape => ({ id, name: { en, ja }, curve: { ...PLAIN, ...curve } })
+
+/** Starting points for the shape picker. They only set the curve, so the ink stays the user's. */
+export const SHAPES: Shape[] = [
+  shape('flower', 'Flower', '花', {
+    ring: 96,
+    wheel: 36,
+    pen: 0.85,
+    repeat: 3,
+    twist: 6,
+    shrink: 0.35,
+  }),
+  shape('star', 'Star', '星', { ring: 100, wheel: 40, pen: 0.66, repeat: 6, taper: 0.55 }),
+  shape('mandala', 'Mandala', '曼荼羅', {
+    ring: 96,
+    wheel: 40,
+    pen: 0.8,
+    repeat: 5,
+    twist: 7.5,
+    taper: 0.7,
+    wave: 0.35,
+    waves: 2,
+  }),
+  shape('spiral', 'Spiral', 'らせん', {
+    ring: 96,
+    wheel: 48,
+    pen: 0.45,
+    repeat: 24,
+    twist: 8,
+    taper: 0.88,
+  }),
+  shape('heart', 'Heart', 'ハート', {
+    mode: 'outside',
+    ring: 96,
+    wheel: 96,
+    pen: 0.4,
+    nest: 0.7,
+    repeat: 6,
+    taper: 0.6,
+    start: 0,
+  }),
+  shape('orbit', 'Orbit', '軌道', { ring: 96, wheel: 48, pen: 0.55, repeat: 3, twist: 60 }),
+  shape('snow', 'Snowflake', '雪の結晶', {
+    ring: 96,
+    wheel: 80,
+    pen: 0.96,
+    repeat: 4,
+    shrink: 0.7,
+    wave: 0.5,
+    waves: 2,
+  }),
+  shape('geometric', 'Geometric', '幾何学模様', {
+    ring: 96,
+    wheel: 24,
+    pen: 0.3,
+    repeat: 14,
+    twist: 6,
+    taper: 0.8,
+    points: 1,
+  }),
+]
+
 const pick = <T>(from: readonly T[]): T => from[Math.floor(Math.random() * from.length)]!
 const between = (lo: number, hi: number) => lo + Math.random() * (hi - lo)
 
-/** Two-ink pairs that hold up on both light and dark paper. */
-const PAIRS: [string, string][] = PRESETS.map((p) => [p.style.ink, p.style.ink2!])
-
 /** A random curve kept inside ranges that look good: no near-circles, no solid blocks of ink. */
-export function surprise(): { curve: Curve; style: Style } {
+export function surprise(paperIsDark: boolean): { curve: Curve; style: Style } {
   const repeat = pick([1, 3, 5, 8, 12])
   const petals = repeat === 1 ? pick([16, 19, 24, 31, 36, 45]) : pick([3, 4, 5, 6, 7, 8, 9, 12])
-  const [ink, ink2] = pick(PAIRS)
+  // Only palettes made for paper this light or dark, so the ink always reads.
+  const { colors } = pick(PALETTES.filter((p) => isDark(p.paper) === paperIsDark))
   return {
     curve: {
+      ...PLAIN,
       mode: Math.random() < 0.75 ? 'inside' : 'outside',
       ...teethFor(petals, between(0.22, 0.72)),
       pen: Math.round(between(0.6, 1) * 100) / 100,
-      start: 0,
       repeat,
       twist: repeat === 1 ? 0 : Math.round(between(1.5, 180 / petals / Math.sqrt(repeat)) * 2) / 2,
       shrink: repeat === 1 ? 0 : pick([0, 0.3, 0.5, 0.7]),
-      size: 1,
-      dir: 1,
     },
-    style: { ink, ink2, width: repeat * petals > 60 ? 1.1 : 1.6, line: 'solid' },
+    style: {
+      ...PEN,
+      fill: pick(['blend', 'blend', 'flow', 'cycle'] as const),
+      colors,
+      width: repeat * petals > 60 ? 1.1 : 1.6,
+    },
   }
 }

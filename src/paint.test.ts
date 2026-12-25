@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { trace } from './curve'
 import { HOME } from './model'
 import { inkDistance, toSvg } from './paint'
+import { MATERIALS, type Style } from './model'
+import { runs, walk } from './ink'
 import { PRESETS } from './presets'
 
 const { curve, style } = PRESETS[2]!
@@ -18,10 +20,62 @@ it('finds ink between samples on a moved, turned and scaled layer', () => {
 })
 
 it('exports only visible layers and drawn ink', () => {
-  const art = { paper: null, layers: [layer, { ...layer, visible: false }], curve, style }
+  const art = {
+    paper: null,
+    clear: false,
+    layers: [layer, { ...layer, visible: false }],
+    curve,
+    style,
+  }
   const count = (svg: string) => svg.split('<path').length - 1
   expect(count(toSvg(art, 0, null))).toBe(1)
   expect(count(toSvg(art, 0.5, null))).toBe(2)
   expect(toSvg(art, 0, null)).not.toContain('<rect')
   expect(toSvg(art, 0, '#ffffff')).toContain('fill="#ffffff"')
+})
+
+it('draws a line in stages exactly as in one go', () => {
+  const pen = { width: 1, alpha: 1 }
+  const c = { ...curve, repeat: 2, twist: 5 }
+  const ends: number[][] = []
+  for (const cuts of [
+    [0, 1],
+    [0, 0.13, 0.5, 0.61, 1],
+  ]) {
+    let length = 0
+    let [px, py] = [0, 0]
+    for (let i = 1; i < cuts.length; i++) {
+      walk(c, pen, 2, cuts[i - 1]!, cuts[i]!, (x, y, start) => {
+        if (!start) length += Math.hypot(x - px, y - py)
+        ;[px, py] = [x, y]
+      })
+    }
+    ends.push([length, px, py])
+  }
+  ends[0]!.forEach((v, i) => expect(ends[1]![i]).toBeCloseTo(v, 1))
+})
+
+it('changes colour at fixed places, however far the pen has got', () => {
+  const s: Style = { ...style, fill: 'flow', colors: ['#ff0000', '#00ff00', '#0000ff'], cycles: 2 }
+  const pass = { width: 1, alpha: 1 }
+  const whole = runs(s, curve, pass, 0, 1)
+  const early = runs(s, curve, pass, 0, whole[10]!.to)
+  expect(early).toEqual(whole.slice(0, 11))
+  // Late in the line it is on its way back to the first colour, so the seam does not show.
+  expect(whole.at(-1)!.color!.slice(1, 3) > 'e0').toBe(true)
+})
+
+it('writes finite numbers for every material and fill', () => {
+  for (const material of MATERIALS) {
+    for (const fill of ['solid', 'blend', 'flow', 'cycle'] as const) {
+      const art = {
+        paper: null,
+        clear: true,
+        layers: [{ ...layer, style: { ...style, material, fill, alpha: 0.5 } }],
+        curve,
+        style,
+      }
+      expect(toSvg(art, 0, null)).not.toMatch(/NaN|undefined|Infinity/)
+    }
+  }
 })

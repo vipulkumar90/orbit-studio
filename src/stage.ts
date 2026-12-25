@@ -1,4 +1,5 @@
-import { copyAt, penShare, pose, radii, REACH, turnsOf, wheelStops, type Curve } from './curve'
+import { copyAt, penShare, pose, spanOf, turnsOf, wheelStops, type Curve } from './curve'
+import { passesOf, tipColor } from './ink'
 import { PAPER, isDark, LIMITS, type Layer, type Place } from './model'
 import {
   drawGears,
@@ -6,9 +7,9 @@ import {
   drawLayer,
   inkDistance,
   layerReach,
-  setPen,
   sizeHandle,
   strokeCurve,
+  strokePass,
   type Grip,
 } from './paint'
 import { nudgeParam } from './params'
@@ -38,6 +39,8 @@ const INTRO_STOP = 0.35
 /** Pixels of dragging that cover a setting's whole range in gesture mode. */
 const GESTURE_SPAN = 700
 const PULSE_MS = 700
+/** How long the preview stays strong after a change. */
+const SHOW_MS = 1300
 
 export interface Insets {
   top: number
@@ -86,8 +89,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   const ctx = canvas.getContext('2d')!
   const base = document.createElement('canvas')
   const baseCtx = base.getContext('2d')!
-  const wet = document.createElement('canvas')
-  const wetCtx = wet.getContext('2d')!
+  /** One canvas per pass of the material. Each holds opaque ink, so new ink joins it without a seam. */
+  const wet: CanvasRenderingContext2D[] = []
   const ghost = document.createElement('canvas')
   const ghostCtx = ghost.getContext('2d')!
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
@@ -138,12 +141,20 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   function paintBase(s: State, view: number[]) {
     const layers = live.replay === null ? s.art.layers : null
     const paper = paperOf(s)
-    const key = [paper, layers, s.grid, ...view]
+    const key = [paper, s.art.clear, layers, s.grid, ...view]
     if (same(key, baseKey)) return
     baseKey = key
     baseCtx.setTransform(1, 0, 0, 1, 0, 0)
     baseCtx.fillStyle = paper
     baseCtx.fillRect(0, 0, base.width, base.height)
+    if (s.art.clear) {
+      // The usual squares for "nothing here". Exports leave them out along with the paper.
+      const side = 12 * dpr
+      baseCtx.fillStyle = isDark(paper) ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.045)'
+      for (let y = 0, row = 0; y < base.height; y += side, row++)
+        for (let x = (row % 2) * side; x < base.width; x += side * 2)
+          baseCtx.fillRect(x, y, side, side)
+    }
     aim(baseCtx)
     if (s.grid) drawGrid(baseCtx, paper, 1 / scale())
     // shortcut: every visible layer is restroked while one is being dragged; give the dragged layer
@@ -158,11 +169,13 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       ghostKey = key
       wipe(ghostCtx)
       aim(ghostCtx)
-      setPen(ghostCtx, s.art.style, s.art.curve)
-      strokeCurve(ghostCtx, s.art.curve, 0, 1)
+      strokeCurve(ghostCtx, s.art.curve, s.art.style)
     }
     const faint = isDark(paperOf(s)) ? 0.26 : 0.2
-    ctx.globalAlpha = s.mode === 'gesture' ? 0.6 : faint
+    // A changed setting shows clearly for a moment, then steps back behind the gears.
+    const age = performance.now() - live.touched
+    const near = 1 - Math.min(1, Math.max(0, (age - SHOW_MS) / 400))
+    ctx.globalAlpha = Math.max(s.mode === 'gesture' ? 0.6 : faint, 0.8 * near)
     ctx.drawImage(ghost, 0, 0)
     ctx.globalAlpha = 1
   }
@@ -183,7 +196,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     drawLayer(ctx, {
       ...layer,
       scale: layer.scale * (1 + ease * 0.045),
-      style: { ...layer.style, width, line: 'solid' },
+      style: { ...layer.style, width, line: 'solid', material: 'ink' },
     })
     ctx.restore()
   }
@@ -191,16 +204,29 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   /** Ink of the current curve. Only the newest stretch is added, so long curves stay smooth. */
   function paintWet(s: State, view: number[]) {
     const { curve, style } = s.art
+    const passes = passesOf(style)
+    while (wet.length < passes.length) {
+      const c = document.createElement('canvas')
+      c.width = canvas.width
+      c.height = canvas.height
+      wet.push(c.getContext('2d')!)
+    }
     const key = [curve, style, ...view]
-    if (!same(key, wetKey) || live.progress < wetTo || style.line !== 'solid') {
-      wipe(wetCtx)
+    if (!same(key, wetKey) || live.progress < wetTo) {
+      wet.forEach(wipe)
       wetTo = 0
       wetKey = key
     }
-    if (live.progress === wetTo) return
-    aim(wetCtx)
-    setPen(wetCtx, style, curve)
-    strokeCurve(wetCtx, curve, wetTo, live.progress)
+    passes.forEach((pass, i) => {
+      const c = wet[i]!
+      if (live.progress > wetTo) {
+        aim(c)
+        strokePass(c, curve, style, pass, wetTo, live.progress)
+      }
+      ctx.globalAlpha = pass.alpha * style.alpha
+      ctx.drawImage(c.canvas, 0, 0)
+    })
+    ctx.globalAlpha = 1
     wetTo = live.progress
   }
 
@@ -261,7 +287,6 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (drawing && !resting && s.pending && (s.ghost || s.mode === 'gesture')) paintGhost(s, view)
     if (inkShown() > 0) {
       paintWet(s, view)
-      ctx.drawImage(wet, 0, 0)
     }
     if (live.closed) paintPulse()
     aim(ctx)
@@ -275,7 +300,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
         curve,
         pose(curve, live.progress),
         paperOf(s),
-        style.ink2 ?? style.ink,
+        tipColor(style, curve, live.progress),
         1 / scale(),
         grip,
         handles,
@@ -353,6 +378,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       } else cam = to
     }
     busy = advance(dt, get()) || live.closed !== null || busy
+    if (now - live.touched < SHOW_MS + 400) busy = true
     paint()
     last = busy ? now : 0
     if (busy) wake()
@@ -393,7 +419,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (s.mode !== 'hand' || !s.gears) return null
     const at = pose(s.art.curve, live.progress)
     const handle = sizeHandle(s.art.curve, at)
-    const pen = Math.hypot(p.x - at.x, p.y - at.y) * scale()
+    const pen = Math.hypot(p.x - at.hx, p.y - at.hy) * scale()
     const size = Math.hypot(p.x - handle.x, p.y - handle.y) * scale()
     if (Math.min(pen, size) > near) return null
     return pen <= size ? 'pen' : 'size'
@@ -404,21 +430,23 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const { curve } = art
     const at = pose(curve, live.progress)
     const along = (p.x - at.cx) * Math.cos(at.spin) + (p.y - at.cy) * Math.sin(at.spin)
-    const share = penShare(curve, copyAt(curve, live.progress).copy)
+    const share = penShare(curve, copyAt(curve, live.progress))
     const step = snap ? 0.05 : 0.01
-    const pen = clamp(Math.round(along / radii(curve).r / share / step) * step, LIMITS.pen)
+    const pen = clamp(Math.round(along / at.r / share / step) * step, LIMITS.pen)
     if (Math.abs(pen - curve.pen) > 1e-6) editCurve({ pen: Number(pen.toFixed(2)) }, 'pen')
   }
 
   function sizeWheel(p: { x: number; y: number }) {
     const { art, snap } = get()
     const { curve } = art
-    const { angle } = sizeHandle(curve, pose(curve, live.progress))
+    const at = pose(curve, live.progress)
+    const { angle } = sizeHandle(curve, at)
     const along = p.x * Math.cos(angle) + p.y * Math.sin(angle)
-    const full = REACH * curve.size
     // Inverse of sizeHandle: which wheel puts the handle under the pointer?
     const ratio =
-      curve.mode === 'inside' ? (1 - along / full) / 2 : (full / Math.max(1, along) - 1) / 2
+      curve.mode === 'inside'
+        ? (1 - along / at.R) / 2
+        : ((at.R * spanOf(curve)) / Math.max(1, along) - spanOf(curve, 0)) / 2
     const wanted = clamp(ratio * curve.ring, [LIMITS.wheel[0], curve.ring - 1])
     const stops = snap ? wheelStops(curve) : []
     const wheel =
@@ -457,7 +485,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       if (grip) {
         const { curve } = s.art
         const tip = pose(curve, live.progress)
-        const held = grip === 'pen' ? tip : sizeHandle(curve, tip)
+        const held = grip === 'pen' ? { x: tip.hx, y: tip.hy } : sizeHandle(curve, tip)
         const off = { dx: held.x - p.x, dy: held.y - p.y }
         return grip === 'pen' ? { kind: 'pen?', ...at, angle, ...off } : { kind: 'size', ...off }
       }
@@ -653,7 +681,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     dpr = Math.min(2, devicePixelRatio || 1)
     width = box.width
     height = box.height
-    for (const c of [canvas, base, ghost, wet]) {
+    for (const c of [canvas, base, ghost, ...wet.map((w) => w.canvas)]) {
       c.width = Math.round(width * dpr)
       c.height = Math.round(height * dpr)
     }

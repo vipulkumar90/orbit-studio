@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { carryProgress, type Curve } from './curve'
 import { HOME, MAX_LAYERS, PAPER, parseArt, type Art, type Layer, type Style } from './model'
 import type { Param } from './params'
+import { parseOwn, type Palette } from './palettes'
 import { PRESETS } from './presets'
 
 export type Tool = 'select' | 'draw' | 'transform' | 'layers' | 'presets'
@@ -13,6 +14,7 @@ export type Theme = 'light' | 'dark'
 export interface Moment {
   art: Art
   progress: number
+  pending: boolean
 }
 
 export interface State {
@@ -35,8 +37,17 @@ export interface State {
   dragY: Param | null
   /** Some ink of the current curve is on the paper. */
   inking: boolean
-  /** The current curve still has to be drawn, so its ghost shows. */
+  /**
+   * The current curve still has to be drawn, so its ghost shows. When false, the settings belong to
+   * the curve that was just finished and changing them changes it.
+   */
   pending: boolean
+  /** The advanced settings are open. */
+  advanced: boolean
+  /** Colour slots that shuffling and palettes leave alone. */
+  locks: boolean[]
+  /** Palettes the user saved. */
+  own: string[][]
   hint: boolean
   speed: number
   gears: boolean
@@ -52,6 +63,7 @@ export interface State {
 }
 
 const KEY = 'orbit-studio-art'
+const OWN_KEY = 'orbit-studio-palettes'
 const UNDO_STEPS = 100
 
 const store = {
@@ -73,12 +85,22 @@ const store = {
 
 export const blankArt = (curve: Curve, style: Style): Art => ({
   paper: null,
+  clear: false,
   layers: [],
   curve,
   style,
 })
 
 const saved = parseArt(store.read(KEY))
+/** Reopening a finished piece picks up where it was: its last curve is still the one being adjusted. */
+const resting = (() => {
+  const top = saved?.art.layers.at(-1)
+  if (!saved || !top || saved.progress > 0 || top.extent < 1) return false
+  const { curve, style } = saved.art
+  if (JSON.stringify([top.curve, top.style]) !== JSON.stringify([curve, style])) return false
+  Object.assign(saved.art, { curve: top.curve, style: top.style })
+  return true
+})()
 const root = typeof document === 'undefined' ? null : document.documentElement
 const calm =
   typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -99,7 +121,10 @@ let state: State = {
   dragX: 'twist',
   dragY: 'pen',
   inking: false,
-  pending: true,
+  pending: !resting,
+  advanced: false,
+  locks: [],
+  own: parseOwn(store.read(OWN_KEY)),
   hint: !saved,
   speed: 1,
   gears: true,
@@ -121,6 +146,8 @@ export const live = {
   replay: null as number | null,
   /** Seconds left of the pause between loops. */
   hold: 0,
+  /** When a setting of the coming curve last changed. */
+  touched: -Infinity,
   /** The curve that just closed, and when, for its closing pulse. */
   closed: null as { layer: Layer; at: number } | null,
 }
@@ -168,7 +195,11 @@ export const seal = () => {
   openKey = null
 }
 
-const now = (): Moment => ({ art: state.art, progress: live.progress })
+const now = (): Moment => ({
+  art: state.art,
+  progress: live.progress,
+  pending: state.pending,
+})
 
 /** Changes the artwork. Calls that share a `key` before the next `seal` become one undo step. */
 export function edit(patch: Partial<Art>, key: string | null = null, extra: Partial<State> = {}) {
@@ -180,6 +211,7 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
       past: state.past,
       future: state.future,
       progress: live.progress,
+      pending: state.pending,
       mark,
     }
   mark = live.progress
@@ -196,8 +228,8 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
 export function cancelEdit(key: string) {
   if (openKey !== key || !before) return
   openKey = null
-  const { art, past, future, progress } = before
-  set({ art, past, future })
+  const { art, past, future, progress, pending } = before
+  set({ art, past, future, pending })
   setProgress(progress)
   mark = before.mark
 }
@@ -217,17 +249,17 @@ function travel(from: 'past' | 'future') {
   let rest = state[from].slice(0, -1)
   if (from === 'past' && (inked || (!step && inkShown() > 0))) {
     // Take back only the ink drawn since the last step, and leave the list alone.
-    step = { art: state.art, progress: inked ? mark : 0 }
+    step = { art: state.art, progress: inked ? mark : 0, pending: true }
     rest = state.past
   }
   if (!step) return
-  const { art, progress } = step
+  const { art, progress, pending } = step
   set({
     art,
     [from]: rest,
     [to]: [...state[to], now()],
     playing: false,
-    pending: true,
+    pending,
     notice: null,
     selected: art.layers.some((l) => l.id === state.selected) ? state.selected : null,
   })
@@ -286,8 +318,45 @@ export function newArt() {
   set({ playing: false, pending: true, selected: null, notice: 'cleared', tool: 'draw' })
 }
 
+/** The finished curve that the current settings still belong to. */
+export const finishedLayer = (s: State): Layer | undefined => {
+  const top = s.art.layers.at(-1)
+  const same = top?.curve === s.art.curve && top.style === s.art.style
+  return !s.pending && same && top.extent === 1 ? top : undefined
+}
+
+/** Changes the current settings and, right after a curve is finished, that curve with them. */
+function editDesign(patch: Partial<Pick<Art, 'curve' | 'style' | 'paper'>>, key: string | null) {
+  const { art } = state
+  const top = finishedLayer(state)
+  const { curve, style } = { ...art, ...patch }
+  if (top) {
+    const layers = art.layers.map((l) => (l === top ? { ...l, curve, style } : l))
+    edit({ ...patch, layers }, key)
+  } else {
+    live.touched = performance.now()
+    edit(patch, key, { pending: true })
+  }
+}
+
 export const editCurve = (patch: Partial<Curve>, key: string | null = null) =>
-  edit({ curve: { ...state.art.curve, ...patch } }, key, { pending: true })
+  editDesign({ curve: { ...state.art.curve, ...patch } }, key)
+
+export const editStyle = (patch: Partial<Style>, key: string | null = null) =>
+  editDesign({ style: { ...state.art.style, ...patch } }, key)
+
+/** Recolours the current curve. The first curve on the paper brings the palette's background along. */
+export function applyPalette(colors: string[], fill: Style['fill'], paper?: Palette['paper']) {
+  seal()
+  const { layers, style } = state.art
+  const alone = layers.length === (finishedLayer(state) ? 1 : 0)
+  editDesign({ style: { ...style, colors, fill }, ...(paper && alone && { paper }) }, null)
+}
+
+export function setOwn(own: string[][]) {
+  store.write(OWN_KEY, JSON.stringify(own))
+  set({ own })
+}
 
 /** Changes teeth without making the wheel jump to another part of the ring. */
 export function editTeeth(patch: Partial<Curve>, key: string) {
@@ -343,14 +412,18 @@ export function moveLayer(id: string, by: 1 | -1) {
   edit({ layers: layers.toSpliced(at, 1).toSpliced(to, 0, layers[at]!) })
 }
 
-export function loadCurve(curve: Curve, style: Style) {
+/** Starts a new curve with these settings, and draws it unless it is only being looked at. */
+export function loadCurve(curve: Curve, style: Style, draw = true) {
   seal()
   stopMotion()
   edit({ curve, style }, null, { pending: true, hint: false })
   setProgress(0)
   mark = 0
   // In gesture mode the new shape is there to be pulled about, not played.
-  if (state.mode !== 'gesture') set({ mode: 'auto', playing: true, reverse: false })
+  if (!draw) {
+    live.touched = performance.now()
+    set({ playing: false })
+  } else if (state.mode !== 'gesture') set({ mode: 'auto', playing: true, reverse: false })
 }
 
 export function setMode(mode: Mode) {

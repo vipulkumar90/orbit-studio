@@ -14,6 +14,7 @@ import { Panel } from './Panel'
 import { createStage, paperOf, type Stage } from './stage'
 import {
   editLayer,
+  edit,
   finish,
   get,
   inkShown,
@@ -81,7 +82,7 @@ function download(blob: Blob, ext: string) {
 function ExportMenu({ phone }: { phone: boolean }) {
   const t = useText()
   const [size, setSize] = useState(2048)
-  const [clear, setClear] = useState(false)
+  const clear = useStore((s) => s.art.clear)
   const [failed, setFailed] = useState(false)
   const ready = useStore((s) => canExport(s.art, s.inking && s.mode !== 'gesture'))
   const paper = () => (clear ? null : paperOf(get()))
@@ -96,7 +97,7 @@ function ExportMenu({ phone }: { phone: boolean }) {
             onChange={setSize}
             options={[1024, 2048, 4096].map((value) => ({ value, label: String(value) }))}
           />
-          <Switch label={t.transparent} checked={clear} onChange={setClear} />
+          <Switch label={t.transparent} checked={clear} onChange={(v) => edit({ clear: v })} />
           <button
             type="button"
             className="button strong"

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   carryProgress,
+  PLAIN,
   petalsOf,
   pose,
   REACH,
@@ -13,16 +14,10 @@ import {
 } from './curve'
 
 const base: Curve = {
-  mode: 'inside',
+  ...PLAIN,
   ring: 96,
   wheel: 36,
   pen: 0.8,
-  start: 0,
-  repeat: 1,
-  twist: 0,
-  shrink: 0,
-  size: 1,
-  dir: 1,
 }
 const cases: Curve[] = [
   base,
@@ -85,6 +80,38 @@ describe('gear curve', () => {
         expect(trace(c).outer).toBeLessThanOrEqual(REACH + 1e-6)
       }
     }
+  })
+
+  it('closes, keeps its symmetry and stays inside with every extra switched on', () => {
+    const extras: Partial<Curve>[] = [
+      { nest: 1, nestSpeed: 3, phase: 40 },
+      { nest: 0.6, nestSpeed: -4 },
+      { wave: 0.8, waves: 3, phase: 100 },
+      { nest: 1, nestSpeed: 5, wave: 0.5, waves: 2, points: 3 },
+    ]
+    for (const c of cases) {
+      for (const extra of extras) {
+        const x = { ...c, pen: 1, ...extra }
+        const { copies, steps, outer } = trace(x)
+        const pts = copies[0]!
+        expect(Math.hypot(pts[0]! - pts[steps * 2]!, pts[1]! - pts[steps * 2 + 1]!)).toBeLessThan(
+          0.01,
+        )
+        expect(outer).toBeLessThanOrEqual(REACH + 0.01)
+        // One petal's worth of the drawing, turned about the centre, lands on the drawing again.
+        const n = petalsOf(x)
+        const a = pose(x, 0.013)
+        const b = pose(x, 0.013 + 1 / n)
+        const turn = (x.dir * turnsOf(x) * Math.PI * 2) / n
+        expect(a.x * Math.cos(turn) - a.y * Math.sin(turn)).toBeCloseTo(b.x, 4)
+        expect(a.x * Math.sin(turn) + a.y * Math.cos(turn)).toBeCloseTo(b.y, 4)
+      }
+    }
+  })
+
+  it('shrinks the whole toy from copy to copy', () => {
+    const c = { ...base, repeat: 3, taper: 0.5 }
+    expect(pose(c, 0.99).R).toBeCloseTo(pose(c, 0).R / 2)
   })
 
   it('keeps the wheel in place when its size changes', () => {

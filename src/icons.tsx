@@ -36,6 +36,8 @@ const PATHS = {
   copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
   trash: 'M4.500 7h15M9 7V4h6v3M6.500 7l1 13h9l1-13M10.500 11v5M13.500 11v5',
   dice: 'M5 5h14v14H5zM9 9v.1M15 15v.1M15 9v.1M9 15v.1M12 12v.1',
+  lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3',
+  unlock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 6.800-1.200',
   close: 'M6 6l12 12M18 6 6 18',
 }
 export type IconName = keyof typeof PATHS

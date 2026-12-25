@@ -1,8 +1,17 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react'
 import type { Curve } from './curve'
+import { useText } from './i18n'
 import { Icon, type IconName } from './icons'
 import type { Style } from './model'
-import { drawThumb } from './paint'
+import { drawSample, drawThumb } from './paint'
 
 export function IconButton(props: {
   icon: IconName
@@ -39,13 +48,32 @@ export function Slider(props: {
   max: number
   step?: number
   shown?: string
+  /** A track that pictures the setting. */
+  look?: 'wedge' | 'fade'
+  /** One plain sentence, tucked behind a question mark. */
+  help?: string
   onChange: (v: number) => void
 }) {
   const id = useId()
+  const t = useText()
+  const [asked, setAsked] = useState(false)
   const { label, value, min, max, step = 1, shown = String(value), onChange } = props
   return (
-    <div className="slider">
-      <label htmlFor={id}>{label}</label>
+    <div className="slider" data-look={props.look}>
+      <span>
+        <label htmlFor={id}>{label}</label>
+        {props.help && (
+          <button
+            type="button"
+            className="ask"
+            aria-label={t.about(label)}
+            aria-expanded={asked}
+            onClick={() => setAsked(!asked)}
+          >
+            ?
+          </button>
+        )}
+      </span>
       <output htmlFor={id}>{shown}</output>
       <input
         id={id}
@@ -58,7 +86,96 @@ export function Slider(props: {
         style={fill(value, min, max)}
         onChange={(e) => onChange(Number(e.target.value))}
       />
+      {asked && <p className="help">{props.help}</p>}
     </div>
+  )
+}
+
+/** A row of small pictures of the same curve, from less to more of one setting. */
+export function Pictures(props: {
+  label: string
+  value: number
+  shown?: string
+  style: Style
+  options: { value: number; label: string; curve: Curve }[]
+  onChange: (v: number) => void
+}) {
+  return (
+    <div className="pictures" role="group" aria-label={props.label}>
+      <span>{props.label}</span>
+      <output>{props.shown}</output>
+      {props.options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-label={o.label}
+          aria-pressed={Math.abs(o.value - props.value) < 0.005}
+          onClick={() => props.onChange(o.value)}
+        >
+          <Thumb curve={o.curve} style={props.style} pixels={96} />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** Turn it like a knob. Shows its picture inside the ring. */
+export function Dial(props: {
+  label: string
+  value: number
+  onChange: (v: number) => void
+  children: ReactNode
+}) {
+  const { value, onChange } = props
+  const wrap = (v: number) => Math.round(v - 360 * Math.round(v / 360))
+  const grab = useRef<number | null>(null)
+  const angle = (e: ReactPointerEvent) => {
+    const box = e.currentTarget.getBoundingClientRect()
+    const x = e.clientX - box.left - box.width / 2
+    const y = e.clientY - box.top - box.height / 2
+    return (Math.atan2(y, x) * 180) / Math.PI
+  }
+  return (
+    <div
+      className="dial"
+      role="slider"
+      tabIndex={0}
+      aria-label={props.label}
+      aria-valuemin={-180}
+      aria-valuemax={180}
+      aria-valuenow={value}
+      aria-valuetext={`${value}°`}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId)
+        grab.current = value - angle(e)
+      }}
+      onPointerMove={(e) => {
+        if (grab.current !== null) onChange(wrap(angle(e) + grab.current))
+      }}
+      onPointerUp={() => (grab.current = null)}
+      onPointerCancel={() => (grab.current = null)}
+      onKeyDown={(e) => {
+        const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]
+        if (!by) return
+        e.preventDefault()
+        e.stopPropagation()
+        onChange(wrap(value + by * (e.shiftKey ? 15 : 1)))
+      }}
+    >
+      {props.children}
+      <i style={{ rotate: `${value}deg` }} />
+      <output>{value}°</output>
+    </div>
+  )
+}
+
+export function Sample({ style, paper }: { style: Style; paper: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    if (ref.current) drawSample(ref.current, style)
+  })
+  return (
+    <canvas ref={ref} width={216} height={132} style={{ background: paper }} aria-hidden="true" />
   )
 }
 
@@ -142,12 +259,13 @@ export function Swatches(props: {
   )
 }
 
-export function Thumb({ curve, style, extent }: { curve: Curve; style: Style; extent?: number }) {
+export function Thumb(props: { curve: Curve; style: Style; extent?: number; pixels?: number }) {
+  const { curve, style, extent, pixels = 176 } = props
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     if (ref.current) drawThumb(ref.current, curve, style, extent)
   }, [curve, style, extent])
-  return <canvas ref={ref} width={176} height={176} className="thumb" aria-hidden="true" />
+  return <canvas ref={ref} width={pixels} height={pixels} className="thumb" aria-hidden="true" />
 }
 
 export function Menu(props: {

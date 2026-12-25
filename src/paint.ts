@@ -1,48 +1,76 @@
-import { pose, radii, REACH, trace, type Curve, type Pose } from './curve'
+import { PLAIN, REACH, trace, type Curve, type Pose } from './curve'
+import { capOf, dashOf, passesOf, piecesOf, runs, spreadOf, toned, walk, type Pass } from './ink'
 import { isDark, type Art, type Layer, type Place, type Style } from './model'
 
 type Ctx = CanvasRenderingContext2D
 const TAU = Math.PI * 2
 const DEG = Math.PI / 180
 
-/** Dash lengths as multiples of the line width. Shared by canvas and SVG. */
-const DASHES = { solid: [], dash: [5, 4], dot: [0.01, 2.6] }
-
-export function inkOf(ctx: Ctx, style: Style, curve: Curve): string | CanvasGradient {
-  if (!style.ink2) return style.ink
+function gradientOf(ctx: Ctx, style: Style, curve: Curve, tone?: number): string | CanvasGradient {
+  const { colors, fill } = style
+  if (fill !== 'blend' || colors.length < 2) return toned(colors[0]!, tone)
   const { inner, outer } = trace(curve)
   const g = ctx.createRadialGradient(0, 0, inner, 0, 0, Math.max(outer, inner + 1))
-  g.addColorStop(0, style.ink)
-  g.addColorStop(1, style.ink2)
+  colors.forEach((c, i) => g.addColorStop(i / (colors.length - 1), toned(c, tone)))
   return g
 }
 
-export function setPen(ctx: Ctx, style: Style, curve: Curve) {
-  ctx.strokeStyle = inkOf(ctx, style, curve)
-  ctx.lineWidth = style.width
-  ctx.lineCap = 'round'
+/** Strokes one pass, fully opaque, between two progress values. */
+export function strokePass(
+  ctx: Ctx,
+  curve: Curve,
+  style: Style,
+  pass: Pass,
+  from: number,
+  to: number,
+) {
+  ctx.lineWidth = pass.width * style.width
+  ctx.lineCap = capOf(style, pass)
   ctx.lineJoin = 'round'
-  ctx.setLineDash(DASHES[style.line].map((n) => n * style.width))
+  ctx.setLineDash(dashOf(style, pass))
+  for (const run of runs(style, curve, pass, from, to)) {
+    ctx.strokeStyle = run.color ?? gradientOf(ctx, style, curve, pass.tone)
+    ctx.lineDashOffset = run.offset
+    ctx.beginPath()
+    walk(curve, pass, style.width, run.from, run.to, (x, y, start) =>
+      start ? ctx.moveTo(x, y) : ctx.lineTo(x, y),
+    )
+    ctx.stroke()
+  }
 }
 
-/** Strokes the stretch of a curve between two progress values, exactly up to `to`. */
-export function strokeCurve(ctx: Ctx, curve: Curve, from: number, to: number) {
-  const { steps, copies } = trace(curve)
-  ctx.beginPath()
-  copies.forEach((pts, copy) => {
-    const a = Math.max(0, from * curve.repeat - copy)
-    const b = Math.min(1, to * curve.repeat - copy)
-    if (a >= 1 || b <= 0) return
-    const i0 = Math.floor(a * steps)
-    const i1 = Math.floor(b * steps)
-    ctx.moveTo(pts[i0 * 2]!, pts[i0 * 2 + 1]!)
-    for (let i = i0 + 1; i <= i1; i++) ctx.lineTo(pts[i * 2]!, pts[i * 2 + 1]!)
-    if (b < 1) {
-      const tip = pose(curve, (copy + b) / curve.repeat)
-      ctx.lineTo(tip.x, tip.y)
+let spare: HTMLCanvasElement | null = null
+
+/** Strokes a curve with all its passes. */
+export function strokeCurve(ctx: Ctx, curve: Curve, style: Style, extent = 1) {
+  const full = ctx.globalAlpha
+  for (const pass of passesOf(style)) {
+    const alpha = pass.alpha * style.alpha
+    // Neighbouring colour pieces overlap a little. See-through ones would show it, so they are
+    // stroked opaque on a spare canvas and laid down in one go.
+    if (alpha === 1 || !piecesOf(style, curve)) {
+      ctx.globalAlpha = full * alpha
+      strokePass(ctx, curve, style, pass, 0, extent)
+      continue
     }
-  })
-  ctx.stroke()
+    const { width, height } = ctx.canvas
+    spare ??= document.createElement('canvas')
+    if (spare.width !== width || spare.height !== height) {
+      spare.width = width
+      spare.height = height
+    }
+    const side = spare.getContext('2d')!
+    side.setTransform(1, 0, 0, 1, 0, 0)
+    side.clearRect(0, 0, width, height)
+    side.setTransform(ctx.getTransform())
+    strokePass(side, curve, style, pass, 0, extent)
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = full * alpha
+    ctx.drawImage(spare, 0, 0)
+    ctx.restore()
+  }
+  ctx.globalAlpha = full
 }
 
 export function place(ctx: Ctx, p: Place) {
@@ -54,13 +82,12 @@ export function place(ctx: Ctx, p: Place) {
 export function drawLayer(ctx: Ctx, l: Layer, extent = l.extent) {
   ctx.save()
   place(ctx, l)
-  setPen(ctx, l.style, l.curve)
-  strokeCurve(ctx, l.curve, 0, extent)
+  strokeCurve(ctx, l.curve, l.style, extent)
   ctx.restore()
 }
 
 /** Radius of the circle a layer covers on the paper. */
-export const layerReach = (l: Layer) => (trace(l.curve).outer + l.style.width / 2) * l.scale
+export const layerReach = (l: Layer) => (trace(l.curve).outer + spreadOf(l.style)) * l.scale
 
 /** Distance from a paper point to the nearest ink of a layer, in paper units. */
 export function inkDistance(l: Layer, x: number, y: number): number {
@@ -84,7 +111,7 @@ export function inkDistance(l: Layer, x: number, y: number): number {
       best = Math.min(best, Math.hypot(ax + bx * near - px, ay + by * near - py))
     }
   })
-  return Math.max(0, best * l.scale - (l.style.width * l.scale) / 2)
+  return Math.max(0, best * l.scale - spreadOf(l.style) * l.scale)
 }
 
 // --- Gears ---
@@ -114,7 +141,7 @@ const BAND = 30
 
 /** The spot on the wheel rim that resizes it. It tracks the pointer exactly in both modes. */
 export function sizeHandle(curve: Curve, p: Pose) {
-  const { R, r } = radii(curve)
+  const { R, r } = p
   const a = Math.atan2(p.cy, p.cx)
   const from = curve.mode === 'inside' ? R - 2 * r : R
   return { x: from * Math.cos(a), y: from * Math.sin(a), angle: a }
@@ -136,7 +163,7 @@ export function drawGears(
   held: Grip | null,
   handles: boolean,
 ) {
-  const { R, r } = radii(curve)
+  const { R, r } = p
   const dark = isDark(paper)
   const line = dark ? '236,234,228' : '38,40,43'
   const brass = dark ? '214,176,92' : '150,112,30'
@@ -207,6 +234,26 @@ export function drawGears(
     ctx.stroke()
   }
   ctx.restore()
+
+  if (curve.nest) {
+    // The extra wheel rides on the pen hole and carries the pen on its rim.
+    const arm = Math.hypot(p.x - p.hx, p.y - p.hy)
+    ctx.save()
+    ctx.translate(p.hx, p.hy)
+    ctx.rotate(Math.atan2(p.y - p.hy, p.x - p.hx))
+    ctx.beginPath()
+    teeth(ctx, arm + tooth * 2, Math.max(8, Math.round((arm / R) * curve.ring)), tooth, 1)
+    ctx.moveTo(px * 3, 0)
+    ctx.arc(0, 0, px * 3, 0, TAU)
+    ctx.moveTo(0, 0)
+    ctx.lineTo(arm, 0)
+    ctx.fillStyle = `rgba(${brass},0.16)`
+    ctx.fill()
+    ctx.strokeStyle = `rgba(${brass},0.95)`
+    ctx.lineWidth = px * 1.25
+    ctx.stroke()
+    ctx.restore()
+  }
 
   if (handles) {
     // The slot the pen slides along, and a grip on the rim.
@@ -317,37 +364,42 @@ const n = (v: number) => String(Math.round(v * 100) / 100)
 export function toSvg(art: Art, progress: number, paper: string | null): string {
   const { layers, size, left, top } = framed(art, progress)
   const defs: string[] = []
-  const paths = layers.map((l, i) => {
-    const { steps, copies, inner, outer } = trace(l.curve)
-    let ink = l.style.ink
-    if (l.style.ink2) {
-      const edge = Math.max(outer, inner + 1)
-      defs.push(
-        `<radialGradient id="ink${i}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="${n(edge)}">` +
-          `<stop offset="${(inner / edge).toFixed(4)}" stop-color="${l.style.ink}"/>` +
-          `<stop offset="1" stop-color="${l.style.ink2}"/></radialGradient>`,
-      )
-      ink = `url(#ink${i})`
-    }
-    const d = copies
-      .map((pts, copy) => {
-        const b = Math.min(1, l.extent * l.curve.repeat - copy)
-        if (b <= 0) return ''
-        const seg: string[] = []
-        for (let k = 0; k <= Math.floor(b * steps); k++)
-          seg.push(`${n(pts[k * 2]!)} ${n(pts[k * 2 + 1]!)}`)
-        if (b < 1) {
-          const tip = pose(l.curve, (copy + b) / l.curve.repeat)
-          seg.push(`${n(tip.x)} ${n(tip.y)}`)
-        }
-        return `M${seg.join('L')}`
+  const groups = layers.map((l, i) => {
+    const { curve, style } = l
+    const { inner, outer } = trace(curve)
+    const edge = Math.max(outer, inner + 1)
+    const strokes = passesOf(style).map((pass, k) => {
+      const { colors, width } = style
+      const blend = style.fill === 'blend' && colors.length > 1
+      if (blend) {
+        const stops = colors.map((c, at) => {
+          const offset = (inner + ((edge - inner) * at) / (colors.length - 1)) / edge
+          return `<stop offset="${offset.toFixed(4)}" stop-color="${toned(c, pass.tone)}"/>`
+        })
+        defs.push(
+          `<radialGradient id="ink${i}-${k}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="${n(edge)}">${stops.join('')}</radialGradient>`,
+        )
+      }
+      const dash = dashOf(style, pass).map(n).join(' ')
+      const lines = runs(style, curve, pass, 0, l.extent).map((run) => {
+        let d = ''
+        walk(curve, pass, width, run.from, run.to, (x, y, start) => {
+          d += `${start ? 'M' : 'L'}${n(x)} ${n(y)}`
+        })
+        const ink = run.color ?? (blend ? `url(#ink${i}-${k})` : toned(colors[0]!, pass.tone))
+        return (
+          `<path stroke="${ink}"` +
+          (run.offset ? ` stroke-dashoffset="${n(run.offset)}"` : '') +
+          ` d="${d}"/>`
+        )
       })
-      .join('')
-    const dash = DASHES[l.style.line].map((v) => n(v * l.style.width)).join(' ')
-    return (
-      `<path transform="translate(${n(l.x)} ${n(l.y)}) rotate(${n(l.rot)}) scale(${l.scale})" ` +
-      `stroke="${ink}" stroke-width="${l.style.width}"${dash ? ` stroke-dasharray="${dash}"` : ''} d="${d}"/>`
-    )
+      return (
+        `<g opacity="${n(pass.alpha * style.alpha)}" stroke-width="${n(pass.width * width)}"` +
+        ` stroke-linecap="${capOf(style, pass)}"${dash ? ` stroke-dasharray="${dash}"` : ''}>` +
+        `${lines.join('')}</g>`
+      )
+    })
+    return `<g transform="translate(${n(l.x)} ${n(l.y)}) rotate(${n(l.rot)}) scale(${l.scale})">${strokes.join('')}</g>`
   })
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(left)} ${n(top)} ${n(size)} ${n(size)}">` +
@@ -355,7 +407,7 @@ export function toSvg(art: Art, progress: number, paper: string | null): string 
     (paper
       ? `<rect x="${n(left)}" y="${n(top)}" width="${n(size)}" height="${n(size)}" fill="${paper}"/>`
       : '') +
-    `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${paths.join('')}</g></svg>`
+    `<g fill="none" stroke-linejoin="round">${groups.join('')}</g></svg>`
   )
 }
 
@@ -369,6 +421,20 @@ export function drawThumb(canvas: HTMLCanvasElement, curve: Curve, style: Style,
   const k = size / 2 / (REACH * 1.06)
   ctx.setTransform(k, 0, 0, k, size / 2, size / 2)
   // Thin the ink a little less than the shrink factor, or fine curves vanish.
-  setPen(ctx, { ...style, width: Math.max(style.width, 0.55 / k), line: 'solid' }, curve)
-  strokeCurve(ctx, curve, 0, extent)
+  const width = Math.max(style.width, 0.55 / k)
+  // Fine strands are lost at this size, so small pictures use plain ink in the same colours.
+  strokeCurve(ctx, curve, { ...style, width, line: 'solid', material: 'ink' }, extent)
+}
+
+const SAMPLE: Curve = { ...PLAIN, ring: 60, wheel: 20, pen: 1 }
+
+/** A close look at one material: a corner of a loop, big enough to see the strands. */
+export function drawSample(canvas: HTMLCanvasElement, style: Style) {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  const k = canvas.width / 300
+  ctx.setTransform(k, 0, 0, k, canvas.width / 2, k * 330)
+  strokeCurve(ctx, SAMPLE, { ...style, width: 13, line: 'solid' })
 }

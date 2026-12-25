@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { parseArt } from './model'
-import { PRESETS, surprise } from './presets'
+import { adopt, PALETTES, parseOwn, shuffle } from './palettes'
+import { PRESETS, SHAPES, surprise } from './presets'
 import {
   blankArt,
   duplicateLayer,
@@ -23,6 +24,9 @@ import {
   finish,
   inkShown,
   setMode,
+  applyPalette,
+  editStyle,
+  finishedLayer,
 } from './store'
 
 const { curve, style } = PRESETS[0]!
@@ -133,11 +137,11 @@ describe('studio', () => {
 
   it('undoes a colour change without touching the ink, and redoes lifted ink', () => {
     setProgress(0.4)
-    edit({ style: { ...style, ink: '#26282B' } })
+    edit({ style: { ...style, colors: ['#26282B'] } })
     setProgress(0.7)
     undo()
     expect(live.progress).toBe(0.4)
-    expect(get().art.style.ink).toBe('#26282B')
+    expect(get().art.style.colors).toEqual(['#26282B'])
     undo()
     expect(live.progress).toBe(0.4)
     expect(get().art.style).toBe(style)
@@ -147,7 +151,7 @@ describe('studio', () => {
     redo()
     redo()
     expect(live.progress).toBe(0.7)
-    expect(get().art.style.ink).toBe('#26282B')
+    expect(get().art.style.colors).toEqual(['#26282B'])
   })
 
   it('undoes a closed curve to an empty ring', () => {
@@ -182,7 +186,90 @@ describe('studio', () => {
   })
 })
 
+describe('after a curve is finished', () => {
+  it('changes that curve until a new one begins', () => {
+    drawOne()
+    drawOne()
+    editCurve({ pen: 0.3 }, 'pen')
+    editStyle({ width: 5 })
+    expect(get().pending).toBe(false)
+    expect(get().art.layers.map((l) => l.curve.pen)).toEqual([curve.pen, 0.3])
+    expect(get().art.layers[1]!.style.width).toBe(5)
+    undo()
+    undo()
+    expect(get().art.layers[1]!.curve.pen).toBe(curve.pen)
+    editCurve({ pen: 0.4 })
+    expect(get().art.layers[1]!.curve.pen).toBe(0.4)
+    set({ pending: true })
+    editCurve({ pen: 0.9 })
+    expect(get().art.layers[1]!.curve.pen).toBe(0.4)
+    expect(finishedLayer(get())).toBeUndefined()
+  })
+
+  it('leaves half a curve that was kept alone', () => {
+    drawOne(0.5)
+    editCurve({ pen: 0.3 })
+    expect(get().art.layers[0]!.curve.pen).toBe(curve.pen)
+  })
+
+  it('brings a palette background only while the paper holds nothing else', () => {
+    drawOne()
+    applyPalette(['#111111', '#222222'], 'blend', '#333333')
+    expect(get().art.paper).toBe('#333333')
+    undo()
+    expect(get().art.paper).toBe('#ECEAE4')
+    drawOne()
+    applyPalette(['#111111', '#222222'], 'blend', '#333333')
+    expect(get().art.paper).toBe('#ECEAE4')
+  })
+})
+
+describe('palettes', () => {
+  it('never touches locked colours', () => {
+    const mine = ['#010101', '#020202', '#030303', '#040404']
+    for (let i = 0; i < 50; i++) {
+      const next = shuffle(mine, [false, true])
+      expect(next).toHaveLength(4)
+      expect(next[1]).toBe('#020202')
+      expect(next.filter((c) => mine.includes(c))).toHaveLength(1)
+    }
+    expect(adopt(mine, [false, false, false, true], ['#aaaaaa', '#bbbbbb'])).toEqual([
+      '#aaaaaa',
+      '#bbbbbb',
+      '#aaaaaa',
+      '#040404',
+    ])
+  })
+
+  it('drops damaged saved palettes', () => {
+    expect(parseOwn('[["#112233"],["red"],5]')).toEqual([['#112233']])
+    expect(parseOwn('nope')).toEqual([])
+  })
+})
+
 describe('saved work', () => {
+  it('opens drawings saved before materials and nested gears', () => {
+    const old = {
+      mode: 'inside',
+      ring: 96,
+      wheel: 36,
+      pen: 0.8,
+      start: 0,
+      repeat: 1,
+      twist: 0,
+      shrink: 0,
+      size: 1,
+      dir: 1,
+    }
+    const ink = { ink: '#D9A520', ink2: '#D8432B', width: 2, line: 'dash' }
+    const place = { id: 'a', x: 1, y: 2, rot: 3, scale: 1, extent: 1, visible: true }
+    const layers = [{ ...place, curve: old, style: { ...ink, ink2: null } }]
+    const got = parseArt(JSON.stringify({ paper: null, layers, curve: old, style: ink }))!.art
+    expect(got.style).toMatchObject({ fill: 'blend', colors: ['#D9A520', '#D8432B'], line: 'dash' })
+    expect(got.layers[0]).toMatchObject({ x: 1, style: { fill: 'solid', colors: ['#D9A520'] } })
+    expect(got.curve).toMatchObject({ wheel: 36, nest: 0, points: 0 })
+  })
+
   it('survives a round trip', () => {
     drawOne()
     const json = JSON.stringify({ ...get().art, progress: 0.4 })
@@ -210,8 +297,15 @@ describe('saved work', () => {
     for (const p of PRESETS) {
       expect(parseArt(JSON.stringify(blankArt(p.curve, p.style)))).not.toBeNull()
     }
+    for (const s of SHAPES)
+      expect(parseArt(JSON.stringify(blankArt(s.curve, style)))).not.toBeNull()
+    for (const p of PALETTES) {
+      expect(
+        parseArt(JSON.stringify(blankArt(curve, { ...style, colors: p.colors }))),
+      ).not.toBeNull()
+    }
     for (let i = 0; i < 300; i++) {
-      const s = surprise()
+      const s = surprise(i % 2 === 0)
       expect(parseArt(JSON.stringify(blankArt(s.curve, s.style)))).not.toBeNull()
     }
   })

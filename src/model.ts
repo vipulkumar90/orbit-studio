@@ -1,10 +1,18 @@
-import type { Curve } from './curve'
+import { PLAIN, type Curve } from './curve'
+
+/** solid: first colour only. blend: centre to edge. flow: along the line. cycle: one per copy or petal. */
+export const FILLS = ['solid', 'blend', 'flow', 'cycle'] as const
+export const MATERIALS = ['ink', 'graphite', 'chalk', 'neon', 'metal', 'water', 'silk'] as const
+export type Material = (typeof MATERIALS)[number]
 
 export interface Style {
-  /** Ink at the centre. */
-  ink: string
-  /** Ink at the edge, or null for one ink. */
-  ink2: string | null
+  fill: (typeof FILLS)[number]
+  colors: string[]
+  /** How many times `flow` runs through the colours. */
+  cycles: number
+  /** 1 is opaque. */
+  alpha: number
+  material: Material
   width: number
   line: 'solid' | 'dash' | 'dot'
 }
@@ -30,6 +38,8 @@ export interface Layer extends Place {
 export interface Art {
   /** null follows the theme until the first curve is finished. */
   paper: string | null
+  /** Exports leave the paper out. */
+  clear: boolean
   layers: Layer[]
   curve: Curve
   style: Style
@@ -71,7 +81,19 @@ export const LIMITS = {
   size: [0.3, 1.3],
   width: [0.4, 12],
   scale: [0.1, 4],
+  taper: [0, 0.9],
+  nest: [0, 1],
+  nestSpeed: [-5, 5],
+  wave: [0, 0.8],
+  waves: [1, 5],
+  phase: [0, 360],
+  points: [0, 24],
+  cycles: [1, 24],
+  alpha: [0.1, 1],
 } as const
+
+/** Most colours one curve can hold. */
+export const MAX_COLORS = 6
 
 /** Longest piece a saved file may hold. Past this, redraws get slow on phones. */
 export const MAX_LAYERS = 100
@@ -95,7 +117,7 @@ function isCurve(v: unknown): v is Curve {
     isRaw(v) &&
     (v.mode === 'inside' || v.mode === 'outside') &&
     (v.dir === 1 || v.dir === -1) &&
-    [v.ring, v.wheel, v.repeat].every(Number.isInteger) &&
+    [v.ring, v.wheel, v.repeat, v.nestSpeed, v.waves, v.points].every(Number.isInteger) &&
     within(v.ring, LIMITS.ring) &&
     within(v.wheel, LIMITS.wheel) &&
     (v.mode === 'outside' || (v.wheel as number) < (v.ring as number)) &&
@@ -104,17 +126,46 @@ function isCurve(v: unknown): v is Curve {
     within(v.repeat, LIMITS.repeat) &&
     within(v.twist, LIMITS.twist) &&
     within(v.shrink, LIMITS.shrink) &&
-    within(v.size, LIMITS.size)
+    within(v.size, LIMITS.size) &&
+    within(v.taper, LIMITS.taper) &&
+    within(v.nest, LIMITS.nest) &&
+    within(v.nestSpeed, LIMITS.nestSpeed) &&
+    within(v.wave, LIMITS.wave) &&
+    within(v.waves, LIMITS.waves) &&
+    within(v.phase, LIMITS.phase) &&
+    within(v.points, LIMITS.points)
   )
 }
 
-const isHex = (v: unknown) => typeof v === 'string' && HEX.test(v)
+const isHex = (v: unknown): v is string => typeof v === 'string' && HEX.test(v)
+
+export const isColors = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= MAX_COLORS && v.every(isHex)
+
+/** Brings a curve and style saved by an older version up to date. */
+function update(v: unknown): unknown {
+  if (!isRaw(v) || !isRaw(v.curve) || !isRaw(v.style)) return v
+  const { ink, ink2, ...style } = v.style
+  const old = ink !== undefined && {
+    fill: ink2 ? 'blend' : 'solid',
+    colors: ink2 ? [ink, ink2] : [ink],
+  }
+  return {
+    ...v,
+    curve: { ...PLAIN, ...v.curve },
+    style: { cycles: 1, alpha: 1, material: 'ink', ...style, ...old },
+  }
+}
 
 function isStyle(v: unknown): v is Style {
   return (
     isRaw(v) &&
-    isHex(v.ink) &&
-    (v.ink2 === null || isHex(v.ink2)) &&
+    FILLS.includes(v.fill as Style['fill']) &&
+    isColors(v.colors) &&
+    Number.isInteger(v.cycles) &&
+    within(v.cycles, LIMITS.cycles) &&
+    within(v.alpha, LIMITS.alpha) &&
+    MATERIALS.includes(v.material as Material) &&
     within(v.width, LIMITS.width) &&
     (v.line === 'solid' || v.line === 'dash' || v.line === 'dot')
   )
@@ -137,13 +188,14 @@ function isLayer(v: unknown): v is Layer {
 export function parseArt(json: string | null): { art: Art; progress: number } | null {
   if (!json) return null
   try {
-    const v: unknown = JSON.parse(json)
+    const v = update(JSON.parse(json))
     if (!isRaw(v) || !Array.isArray(v.layers) || v.layers.length > MAX_LAYERS) return null
     if (!(v.paper === null || isHex(v.paper)) || !isCurve(v.curve) || !isStyle(v.style)) return null
-    if (!v.layers.every(isLayer)) return null
-    const { paper, layers, curve, style } = v as unknown as Art
+    const layers = v.layers.map(update)
+    if (!layers.every(isLayer)) return null
+    const { paper, curve, style } = v as unknown as Art
     return {
-      art: { paper, layers, curve, style },
+      art: { paper, clear: v.clear === true, layers, curve, style },
       progress: within(v.progress, [0, 1]) ? v.progress : 0,
     }
   } catch {
