@@ -58,9 +58,10 @@ export interface Stage {
 type Drag =
   | { kind: 'wheel'; angle: number; time: number; before: number }
   /** Pressed on the pen: the first move decides between sliding it and turning the wheel. */
-  | { kind: 'pen?'; x: number; y: number; angle: number }
-  | { kind: 'pen' }
-  | { kind: 'size' }
+  | { kind: 'pen?'; x: number; y: number; angle: number; dx: number; dy: number }
+  /** dx, dy: from the finger to the handle's centre, so grabbing its edge never makes it jump. */
+  | { kind: 'pen'; dx: number; dy: number }
+  | { kind: 'size'; dx: number; dy: number }
   | { kind: 'shape'; x: number; y: number; from: Curve }
   | { kind: 'pan' }
   | { kind: 'move'; id: string; dx: number; dy: number }
@@ -453,8 +454,13 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       // Grabbing the toy while it plays takes over by hand.
       set({ mode: 'hand', playing: false, hint: false, pending: true })
       const angle = Math.atan2(p.y, p.x)
-      if (grip === 'pen') return { kind: 'pen?', ...at, angle }
-      if (grip === 'size') return { kind: 'size' }
+      if (grip) {
+        const { curve } = s.art
+        const tip = pose(curve, live.progress)
+        const held = grip === 'pen' ? tip : sizeHandle(curve, tip)
+        const off = { dx: held.x - p.x, dy: held.y - p.y }
+        return grip === 'pen' ? { kind: 'pen?', ...at, angle, ...off } : { kind: 'size', ...off }
+      }
       return { kind: 'wheel', angle, time: e.timeStamp, before: live.progress }
     }
     const picked = layerOf(s)
@@ -560,12 +566,12 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       const { spin } = pose(get().art.curve, live.progress)
       const slides = Math.abs(mx * Math.cos(spin) + my * Math.sin(spin)) > far * 0.75
       drag = slides
-        ? { kind: 'pen' }
+        ? { kind: 'pen', dx: drag.dx, dy: drag.dy }
         : { kind: 'wheel', angle: drag.angle, time: e.timeStamp, before: live.progress }
     } else if (drag.kind === 'pen') {
-      slidePen(p)
+      slidePen({ x: p.x + drag.dx, y: p.y + drag.dy })
     } else if (drag.kind === 'size') {
-      sizeWheel(p)
+      sizeWheel({ x: p.x + drag.dx, y: p.y + drag.dy })
     } else if (drag.kind === 'shape') {
       bendShape(at, drag)
     } else if (drag.kind === 'wheel') {
