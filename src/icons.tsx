@@ -38,6 +38,8 @@ const PATHS = {
   dice: 'M5 5h14v14H5zM9 9v.1M15 15v.1M15 9v.1M9 15v.1M12 12v.1',
   lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3',
   unlock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 6.800-1.200',
+  back: 'M14.5 5.500 8 12l6.500 6.500',
+  next: 'M9.500 5.500 16 12l-6.500 6.500',
   close: 'M6 6l12 12M18 6 6 18',
 }
 export type IconName = keyof typeof PATHS

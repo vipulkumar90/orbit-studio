@@ -1,4 +1,6 @@
-import { PLAIN, type Curve } from './curve'
+import { PLAIN, type Curve, type Gear } from './curve'
+import { KINDS, type Pattern } from './pattern'
+import { KNOTS, TRACKS, type TrackKind } from './track'
 
 /** solid: first colour only. blend: centre to edge. flow: along the line. cycle: one per copy or petal. */
 export const FILLS = ['solid', 'blend', 'flow', 'cycle'] as const
@@ -32,6 +34,8 @@ export interface Layer extends Place {
   /** How much of the curve was drawn, 0 to 1. */
   extent: number
   visible: boolean
+  /** How the layer is repeated around the paper, or null for once. */
+  pattern: Pattern | null
 }
 
 /** Everything undo covers and autosave stores. */
@@ -82,8 +86,16 @@ export const LIMITS = {
   width: [0.4, 12],
   scale: [0.1, 4],
   taper: [0, 0.9],
-  nest: [0, 1],
-  nestSpeed: [-5, 5],
+  holeSize: [0.05, 1.5],
+  holeRatio: [2, 6],
+  laps: [-6, 6],
+  gearPen: [0, 1],
+  sides: [3, 8],
+  bend: [0, 1],
+  knot: [0.4, 1],
+  count: [1, 12],
+  spread: [0, 1],
+  fit: [0.1, 1],
   wave: [0, 0.8],
   waves: [1, 5],
   phase: [0, 360],
@@ -94,6 +106,9 @@ export const LIMITS = {
 
 /** Most colours one curve can hold. */
 export const MAX_COLORS = 6
+
+/** Most gears inside the wheel. */
+export const MAX_GEARS = 3
 
 /** Longest piece a saved file may hold. Past this, redraws get slow on phones. */
 export const MAX_LAYERS = 100
@@ -112,12 +127,30 @@ const isRaw = (v: unknown): v is Raw => typeof v === 'object' && v !== null
 const within = (v: unknown, [lo, hi]: readonly [number, number]): v is number =>
   typeof v === 'number' && v >= lo && v <= hi
 
+const isGear = (v: unknown): v is Gear =>
+  isRaw(v) &&
+  Number.isInteger(v.ratio) &&
+  Number.isInteger(v.laps) &&
+  within(v.size, LIMITS.holeSize) &&
+  within(v.ratio, LIMITS.holeRatio) &&
+  within(v.laps, LIMITS.laps) &&
+  within(v.pen, LIMITS.gearPen) &&
+  within(v.phase, LIMITS.phase)
+
+const isPattern = (v: unknown): v is Pattern =>
+  isRaw(v) &&
+  KINDS.includes(v.kind as Pattern['kind']) &&
+  Number.isInteger(v.count) &&
+  within(v.count, LIMITS.count) &&
+  within(v.spread, LIMITS.spread) &&
+  within(v.fit, LIMITS.fit)
+
 function isCurve(v: unknown): v is Curve {
   return (
     isRaw(v) &&
     (v.mode === 'inside' || v.mode === 'outside') &&
     (v.dir === 1 || v.dir === -1) &&
-    [v.ring, v.wheel, v.repeat, v.nestSpeed, v.waves, v.points].every(Number.isInteger) &&
+    [v.ring, v.wheel, v.repeat, v.waves, v.points, v.sides].every(Number.isInteger) &&
     within(v.ring, LIMITS.ring) &&
     within(v.wheel, LIMITS.wheel) &&
     (v.mode === 'outside' || (v.wheel as number) < (v.ring as number)) &&
@@ -128,8 +161,20 @@ function isCurve(v: unknown): v is Curve {
     within(v.shrink, LIMITS.shrink) &&
     within(v.size, LIMITS.size) &&
     within(v.taper, LIMITS.taper) &&
-    within(v.nest, LIMITS.nest) &&
-    within(v.nestSpeed, LIMITS.nestSpeed) &&
+    Array.isArray(v.gears) &&
+    v.gears.length <= MAX_GEARS &&
+    v.gears.every(isGear) &&
+    TRACKS.includes(v.track as TrackKind) &&
+    within(v.sides, LIMITS.sides) &&
+    within(v.bend, LIMITS.bend) &&
+    Array.isArray(v.knots) &&
+    v.knots.length === KNOTS &&
+    v.knots.every((k) => within(k, LIMITS.knot)) &&
+    (v.morph === null ||
+      (isRaw(v.morph) &&
+        within(v.morph.t, [0, 1]) &&
+        isCurve(v.morph.to) &&
+        v.morph.to.morph === null)) &&
     within(v.wave, LIMITS.wave) &&
     within(v.waves, LIMITS.waves) &&
     within(v.phase, LIMITS.phase) &&
@@ -142,6 +187,26 @@ const isHex = (v: unknown): v is string => typeof v === 'string' && HEX.test(v)
 export const isColors = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_COLORS && v.every(isHex)
 
+/** An early version had one extra wheel that spun without rolling. This gear draws the same line. */
+function updateCurve(v: Raw): Raw {
+  const { nest, nestSpeed, ...rest } = v
+  const curve: Raw = { ...PLAIN, ...rest }
+  if (typeof nest === 'number' && nest > 0 && typeof nestSpeed === 'number') {
+    const inside = v.mode === 'inside'
+    const phase = typeof v.phase === 'number' ? v.phase : 0
+    curve.gears = [
+      {
+        size: Math.min(LIMITS.holeSize[1], Math.max(LIMITS.holeSize[0], nest * 1.44)),
+        ratio: 6,
+        laps: nestSpeed + (inside ? 1 : -1),
+        pen: 0,
+        phase: (phase + (inside ? 180 : 0)) % 360,
+      },
+    ]
+  }
+  return curve
+}
+
 /** Brings a curve and style saved by an older version up to date. */
 function update(v: unknown): unknown {
   if (!isRaw(v) || !isRaw(v.curve) || !isRaw(v.style)) return v
@@ -152,7 +217,8 @@ function update(v: unknown): unknown {
   }
   return {
     ...v,
-    curve: { ...PLAIN, ...v.curve },
+    curve: updateCurve(v.curve),
+    ...(v.pattern === undefined && 'id' in v && { pattern: null }),
     style: { cycles: 1, alpha: 1, material: 'ink', ...style, ...old },
   }
 }
@@ -179,6 +245,7 @@ function isLayer(v: unknown): v is Layer {
     [v.x, v.y, v.rot].every(Number.isFinite) &&
     within(v.scale, LIMITS.scale) &&
     within(v.extent, [0, 1]) &&
+    (v.pattern === null || isPattern(v.pattern)) &&
     isCurve(v.curve) &&
     isStyle(v.style)
   )
@@ -190,7 +257,16 @@ export function parseArt(
 ): { art: Art; progress: number; pending: boolean | null } | null {
   if (!json) return null
   try {
-    const v = update(JSON.parse(json))
+    return readArt(JSON.parse(json))
+  } catch {
+    return null
+  }
+}
+
+/** The same for work that is already parsed. */
+export function readArt(raw: unknown): ReturnType<typeof parseArt> {
+  try {
+    const v = update(raw)
     if (!isRaw(v) || !Array.isArray(v.layers) || v.layers.length > MAX_LAYERS) return null
     if (!(v.paper === null || isHex(v.paper)) || !isCurve(v.curve) || !isStyle(v.style)) return null
     const layers = v.layers.map(update)

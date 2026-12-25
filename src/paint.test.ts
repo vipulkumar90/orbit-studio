@@ -2,12 +2,24 @@ import { expect, it } from 'vitest'
 import { PLAIN, pose, trace } from './curve'
 import { HOME } from './model'
 import { inkDistance, toSvg } from './paint'
+import { apply, instances, STARTS } from './pattern'
 import { MATERIALS, type Style } from './model'
 import { runs, walk } from './ink'
 import { PRESETS } from './presets'
 
 const { curve, style } = PRESETS[2]!
-const layer = { ...HOME, id: 'a', curve, style, extent: 1, visible: true, x: 50, rot: 30, scale: 2 }
+const layer = {
+  ...HOME,
+  id: 'a',
+  curve,
+  style,
+  extent: 1,
+  visible: true,
+  pattern: null,
+  x: 50,
+  rot: 30,
+  scale: 2,
+}
 
 it('finds ink between samples on a moved, turned and scaled layer', () => {
   const pts = trace(curve).copies[0]!
@@ -41,7 +53,7 @@ it('keeps the pen, the ink and the selectable line together on a curve with few 
   walk(c, { width: 1, alpha: 1 }, 2, 0, 0.125, (x, y) => (end = [x, y]))
   expect(end[0]).toBeCloseTo(tip.x, 2)
   expect(end[1]).toBeCloseTo(tip.y, 2)
-  const half = { ...HOME, id: 'b', curve: c, style, extent: 0.125, visible: true }
+  const half = { ...HOME, id: 'b', curve: c, style, extent: 0.125, visible: true, pattern: null }
   expect(inkDistance(half, tip.x, tip.y)).toBeLessThan(0.1)
   const beyond = pose(c, 0.25)
   expect(inkDistance(half, beyond.x, beyond.y)).toBeGreaterThan(50)
@@ -91,4 +103,19 @@ it('writes finite numbers for every material and fill', () => {
       expect(toSvg(art, 0, null)).not.toMatch(/NaN|undefined|Infinity/)
     }
   }
+})
+
+it('finds and exports every copy of an arranged layer', () => {
+  const plain = { ...layer, x: 0, rot: 0, scale: 1, pattern: STARTS.radial }
+  const tip = pose(curve, 0.3)
+  for (const { m } of instances(plain.pattern)) {
+    const at = apply(m, tip.x, tip.y)
+    expect(inkDistance(plain, at.x, at.y)).toBeLessThan(0.5)
+  }
+  const art = { paper: null, clear: false, layers: [plain], curve, style }
+  const svg = toSvg(art, 0, null)
+  expect(svg.split('<use').length - 1).toBe(8)
+  expect(toSvg({ ...art, layers: [{ ...plain, pattern: STARTS.kaleido }] }, 0, null)).toContain(
+    'clip-path="url(#cut',
+  )
 })

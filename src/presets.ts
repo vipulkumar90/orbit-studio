@@ -1,6 +1,7 @@
 import { PLAIN, teethFor, type Curve } from './curve'
 import { isDark, type Style } from './model'
 import { PALETTES } from './palettes'
+import { pick, type Random } from './random'
 
 export interface Preset {
   id: string
@@ -185,8 +186,7 @@ export const SHAPES: Shape[] = [
     ring: 96,
     wheel: 96,
     pen: 0.9,
-    nest: 0.36,
-    nestSpeed: -3,
+    gears: [{ size: 0.5184, ratio: 6, laps: -4, pen: 0, phase: 0 }],
     wave: 0.8,
     repeat: 5,
     taper: 0.7,
@@ -196,9 +196,7 @@ export const SHAPES: Shape[] = [
     ring: 96,
     wheel: 80,
     pen: 1,
-    nest: 0.15,
-    nestSpeed: 3,
-    phase: 180,
+    gears: [{ size: 0.216, ratio: 6, laps: 4, pen: 0, phase: 0 }],
     repeat: 3,
     taper: 0.5,
   }),
@@ -213,28 +211,30 @@ export const SHAPES: Shape[] = [
   }),
 ]
 
-const pick = <T>(from: readonly T[]): T => from[Math.floor(Math.random() * from.length)]!
-const between = (lo: number, hi: number) => lo + Math.random() * (hi - lo)
-
 /** A random curve kept inside ranges that look good: no near-circles, no solid blocks of ink. */
-export function surprise(paperIsDark: boolean): { curve: Curve; style: Style } {
-  const repeat = pick([1, 3, 5, 8, 12])
-  const petals = repeat === 1 ? pick([16, 19, 24, 31, 36, 45]) : pick([3, 4, 5, 6, 7, 8, 9, 12])
+export function surprise(paperIsDark: boolean, rnd: Random): { curve: Curve; style: Style } {
+  const between = (lo: number, hi: number) => lo + rnd() * (hi - lo)
+  const repeat = pick([1, 3, 5, 8, 12], rnd)
+  const petals =
+    repeat === 1 ? pick([16, 19, 24, 31, 36, 45], rnd) : pick([3, 4, 5, 6, 7, 8, 9, 12], rnd)
   // Only palettes made for paper this light or dark, so the ink always reads.
-  const { colors } = pick(PALETTES.filter((p) => isDark(p.paper) === paperIsDark))
+  const { colors } = pick(
+    PALETTES.filter((p) => isDark(p.paper) === paperIsDark),
+    rnd,
+  )
   return {
     curve: {
       ...PLAIN,
-      mode: Math.random() < 0.75 ? 'inside' : 'outside',
+      mode: rnd() < 0.75 ? 'inside' : 'outside',
       ...teethFor(petals, between(0.22, 0.72)),
       pen: Math.round(between(0.6, 1) * 100) / 100,
       repeat,
       twist: repeat === 1 ? 0 : Math.round(between(1.5, 180 / petals / Math.sqrt(repeat)) * 2) / 2,
-      shrink: repeat === 1 ? 0 : pick([0, 0.3, 0.5, 0.7]),
+      shrink: repeat === 1 ? 0 : pick([0, 0.3, 0.5, 0.7], rnd),
     },
     style: {
       ...PEN,
-      fill: pick(['blend', 'blend', 'flow', 'cycle'] as const),
+      fill: pick(['blend', 'blend', 'flow', 'cycle'] as const, rnd),
       colors,
       width: repeat * petals > 60 ? 1.1 : 1.6,
     },

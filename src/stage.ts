@@ -1,11 +1,25 @@
-import { copyAt, penShare, pose, spanOf, turnsOf, wheelStops, type Curve } from './curve'
+import {
+  copiesOf,
+  copyAt,
+  lapsBetween,
+  penShare,
+  pose,
+  rolling,
+  spanOf,
+  turnsOf,
+  wheelStops,
+  type Curve,
+} from './curve'
+import { instances, undoMatrix, type Matrix } from './pattern'
+import { trackOf } from './track'
 import { passesOf, tipColor } from './ink'
 import { PAPER, isDark, LIMITS, type Layer, type Place } from './model'
 import {
   drawGears,
   drawGrid,
   drawLayer,
-  inkDistance,
+  drawTip,
+  nearestInk,
   layerReach,
   sizeHandle,
   strokeCurve,
@@ -19,6 +33,7 @@ import {
   editLayer,
   editTeeth,
   get,
+  isDrawing,
   inkShown,
   keepInk,
   live,
@@ -40,6 +55,8 @@ const INTRO_STOP = 0.35
 const GESTURE_SPAN = 700
 const PULSE_MS = 700
 const SETTLE_MS = 140
+/** A full redraw slower than this is too slow to follow a slider. */
+const ROUGH_MS = 60
 /** How long the preview stays strong after a change. */
 const SHOW_MS = 1300
 
@@ -68,12 +85,11 @@ type Drag =
   | { kind: 'size'; dx: number; dy: number }
   | { kind: 'shape'; x: number; y: number; from: Curve }
   | { kind: 'pan' }
-  | { kind: 'move'; id: string; dx: number; dy: number }
+  | { kind: 'move'; id: string; copy: Matrix; dx: number; dy: number }
   | { kind: 'rotate'; id: string; offset: number }
   | { kind: 'scale'; id: string; ratio: number }
 
 const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v))
-const isDrawing = (s: State) => s.tool === 'draw' || s.tool === 'presets'
 const wrap = (a: number) => a - TAU * Math.round(a / TAU)
 
 export const paperOf = (s: State) => s.art.paper ?? PAPER[s.theme]
@@ -83,7 +99,7 @@ export const layerOf = (s: State): Layer | undefined =>
 /** Seconds a full drawing takes at normal speed: long curves speed up so none of them drags on. */
 function duration(s: State) {
   const { curve } = s.art
-  return clamp(turnsOf(curve) * curve.repeat * 1.3, [5, 16])
+  return clamp(turnsOf(curve) * copiesOf(curve) * 1.3, [5, 16])
 }
 
 export function createStage(canvas: HTMLCanvasElement): Stage {
@@ -131,6 +147,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   let baseView: number[] = []
   /** Milliseconds the last full redraw of the layers took. */
   let baseCost = 0
+  /** The last full redraw used plain ink to keep up with a moving control. */
+  let rough = false
+  let changed = -Infinity
   let lastView: number[] = []
   let moved = -Infinity
   /** The layers on screen are a moved picture and still need a sharp redraw. */
@@ -150,7 +169,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
    * only the view moves, the last picture is moved instead and redrawn once the view rests.
    */
   function paintBase(s: State, view: number[]) {
-    const layers = live.replay === null ? s.art.layers : null
+    const layers = live.replay === null ? (s.draft ?? s.art.layers) : null
     const paper = paperOf(s)
     const key = [paper, s.art.clear, layers, s.grid, canvas.width, canvas.height]
     const now = performance.now()
@@ -158,7 +177,11 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     lastView = view
     settling = false
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    if (same(key, baseKey)) {
+    const keep = same(key, baseKey)
+    if (!keep) changed = now
+    const resting = now - changed >= SETTLE_MS
+    if (keep && !(rough && resting)) {
+      settling = rough
       if (same(view, baseView)) return void ctx.drawImage(base, 0, 0)
       if (baseCost > 8 && now - moved < SETTLE_MS) {
         const [x, y, k] = view as [number, number, number]
@@ -172,6 +195,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
         return
       }
     }
+    // Slow artworks are redrawn in plain ink while they change, and properly once they rest.
+    rough = !keep && baseCost > ROUGH_MS
+    settling = rough
     baseKey = key
     baseView = view
     baseCtx.setTransform(1, 0, 0, 1, 0, 0)
@@ -187,11 +213,17 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     }
     aim(baseCtx)
     if (s.grid) drawGrid(baseCtx, paper, 1 / scale())
-    // shortcut: every visible layer is restroked while one is being dragged; give the dragged layer
-    // its own canvas if big artworks start to stutter.
-    layers?.forEach((l) => l.visible && drawLayer(baseCtx, l))
+    layers?.forEach((l) => {
+      if (!l.visible) return
+      const { style } = l
+      drawLayer(
+        baseCtx,
+        rough ? { ...l, style: { ...style, material: 'ink', line: 'solid', alpha: 1 } } : l,
+      )
+    })
     ctx.drawImage(base, 0, 0)
-    baseCost = performance.now() - now
+    // The cost of a rough picture says nothing about a proper one.
+    if (!rough) baseCost = performance.now() - now
   }
 
   /** The finished curve, faint. It has its own canvas so shape changes never restroke the layers. */
@@ -269,8 +301,20 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     layers.forEach((l, i) => t > i && drawLayer(ctx, l, l.extent * Math.min(1, t - i)))
   }
 
+  /** The layer's own space: a pattern moves and shrinks it, and its first copy has the handles. */
+  const frameOf = (l: Layer) => instances(l.pattern)[0]!.m
+  const local = (l: Layer, p: { x: number; y: number }) => undoMatrix(frameOf(l), p.x, p.y)
+  const localScale = (l: Layer) => scale() * Math.hypot(frameOf(l)[0], frameOf(l)[1])
+
   function paintSelection(l: Layer, handles: boolean, paper: string) {
-    const px = 1 / scale()
+    ctx.save()
+    ctx.transform(...frameOf(l))
+    paintCircle(l, handles, paper)
+    ctx.restore()
+  }
+
+  function paintCircle(l: Layer, handles: boolean, paper: string) {
+    const px = 1 / localScale(l)
     const { rim, spin, size } = handlesOf(l)
     ctx.lineWidth = px * 1.5
     ctx.strokeStyle = isDark(paper) ? '#7CC4B8' : '#1F6F66'
@@ -295,7 +339,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
 
   /** The turn handle follows the layer's rotation; the size handle stays at the lower right. */
   function handlesOf(l: Layer) {
-    const rim = layerReach(l) + 8 / scale()
+    const rim = layerReach(l) + 8 / localScale(l)
     const a = ((l.rot - 90) * Math.PI) / 180
     // Slide the size handle away when the turn handle would cover it.
     const b = Math.abs(wrap(a - Math.PI / 4)) < 0.4 ? Math.PI / 4 + 0.8 : Math.PI / 4
@@ -312,6 +356,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     paintBase(s, view)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     if (live.replay !== null) return paintReplay(s)
+    // A draft is a look at what could be, so nothing else is on the paper.
+    if (s.draft) return
     const drawing = isDrawing(s)
     // Focus mode clears the toy away once nothing is being drawn.
     const resting = s.focus && !s.playing && live.progress === 0 && !drag && s.mode !== 'gesture'
@@ -322,20 +368,18 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (live.closed) paintPulse()
     aim(ctx)
     if (s.gears && drawing && !resting && s.mode !== 'gesture' && !(s.bare && s.playing)) {
-      const { curve, style } = s.art
+      const { style } = s.art
+      const tip = pose(s.art.curve, live.progress)
+      const ink = tipColor(style, s.art.curve, live.progress)
+      const curve = rolling(s.art.curve)
+      const px = 1 / scale()
       const grip =
         drag?.kind === 'wheel' || drag?.kind === 'pen' || drag?.kind === 'size' ? drag.kind : hover
-      const handles = s.mode === 'hand' && drag?.kind !== 'wheel' && !live.spin
-      drawGears(
-        ctx,
-        curve,
-        pose(curve, live.progress),
-        paperOf(s),
-        tipColor(style, curve, live.progress),
-        1 / scale(),
-        grip,
-        handles,
-      )
+      const handles =
+        s.mode === 'hand' && !s.art.curve.morph && drag?.kind !== 'wheel' && !live.spin
+      if (curve) drawGears(ctx, curve, tip, paperOf(s), ink, px, grip, handles)
+      // Between two curves no gears could draw this, so only the pen shows.
+      else drawTip(ctx, tip, paperOf(s), ink, px * 7, px)
     }
     const picked = layerOf(s)
     if (picked && !drawing) {
@@ -436,19 +480,19 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     wake()
   }
 
-  function hit(x: number, y: number, tolerance: number): Layer | undefined {
+  /** The topmost layer with ink here, and the copy of its pattern that was touched. */
+  function hit(x: number, y: number, tolerance: number) {
     const p = toPaper(x, y)
-    return get().art.layers.findLast(
-      (l) =>
-        l.visible &&
-        Math.hypot(p.x - l.x, p.y - l.y) < layerReach(l) + tolerance / scale() &&
-        inkDistance(l, p.x, p.y) < tolerance / scale(),
-    )
+    for (const layer of get().art.layers.toReversed()) {
+      const ink = layer.visible && nearestInk(layer, p.x, p.y, tolerance / scale())
+      if (ink) return { layer, copy: ink.copy }
+    }
+    return null
   }
 
   /** The pen or size handle within reach of a paper point, whichever is nearer. */
   function gripAt(s: State, p: { x: number; y: number }, near: number): 'pen' | 'size' | null {
-    if (s.mode !== 'hand' || !s.gears) return null
+    if (s.mode !== 'hand' || !s.gears || s.art.curve.morph) return null
     const at = pose(s.art.curve, live.progress)
     const handle = sizeHandle(s.art.curve, at)
     const pen = Math.hypot(p.x - at.x, p.y - at.y) * scale()
@@ -472,13 +516,16 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const { art, snap } = get()
     const { curve } = art
     const at = pose(curve, live.progress)
-    const { angle } = sizeHandle(curve, at)
-    const along = p.x * Math.cos(angle) + p.y * Math.sin(angle)
-    // Inverse of sizeHandle: which wheel puts the handle under the pointer?
-    const ratio =
-      curve.mode === 'inside'
-        ? (1 - along / at.R) / 2
-        : ((at.R * spanOf(curve)) / Math.max(1, along) - spanOf(curve, 0)) / 2
+    let ratio: number
+    if (curve.mode === 'inside') {
+      const across = (at.kx - p.x) * Math.cos(at.face) + (at.ky - p.y) * Math.sin(at.face)
+      ratio = across / 2 / at.R / (trackOf(curve)?.length ?? 1)
+    } else {
+      // Outside, a bigger wheel makes the whole ring smaller, so follow the touching point inward.
+      const far = Math.hypot(at.kx, at.ky)
+      const along = (p.x * at.kx + p.y * at.ky) / far
+      ratio = ((far * spanOf(curve)) / Math.max(1, along) - spanOf(curve, 0)) / 2
+    }
     const wanted = clamp(ratio * curve.ring, [LIMITS.wheel[0], curve.ring - 1])
     const stops = snap ? wheelStops(curve) : []
     const wheel =
@@ -506,6 +553,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       live.spin = 0
       live.hold = 0
       live.replay = null
+      if (s.draft) set({ draft: null })
       if (s.mode === 'gesture') {
         set({ hint: false, pending: true })
         return { kind: 'shape', ...at, from: s.art.curve }
@@ -524,33 +572,38 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       return { kind: 'wheel', angle, time: e.timeStamp, before: live.progress }
     }
     const picked = layerOf(s)
+    const own = picked ? local(picked, p) : p
     if (picked && s.tool === 'transform') {
       const { spin, size } = handlesOf(picked)
-      const reach = (near + 8) / scale()
-      if (Math.hypot(p.x - spin.x, p.y - spin.y) < reach) {
-        const a = (Math.atan2(p.y - picked.y, p.x - picked.x) * 180) / Math.PI
+      const reach = (near + 8) / localScale(picked)
+      if (Math.hypot(own.x - spin.x, own.y - spin.y) < reach) {
+        const a = (Math.atan2(own.y - picked.y, own.x - picked.x) * 180) / Math.PI
         return { kind: 'rotate', id: picked.id, offset: picked.rot - a }
       }
-      if (Math.hypot(p.x - size.x, p.y - size.y) < reach) {
+      if (Math.hypot(own.x - size.x, own.y - size.y) < reach) {
         return {
           kind: 'scale',
           id: picked.id,
-          ratio: picked.scale / Math.hypot(p.x - picked.x, p.y - picked.y),
+          ratio: picked.scale / Math.hypot(own.x - picked.x, own.y - picked.y),
         }
       }
     }
     // Ink under the pointer wins. Otherwise a drag inside the selected circle still moves it.
     const found = hit(at.x, at.y, near)
-    const inside = picked && Math.hypot(p.x - picked.x, p.y - picked.y) < layerReach(picked)
-    const l = found ?? (inside ? picked : undefined)
-    set({ selected: l?.id ?? null })
-    return l ? { kind: 'move', id: l.id, dx: l.x - p.x, dy: l.y - p.y } : { kind: 'pan' }
+    const inside = picked && Math.hypot(own.x - picked.x, own.y - picked.y) < layerReach(picked)
+    const l = found?.layer ?? (inside ? picked : undefined)
+    set({ selected: l?.id ?? null, draft: null })
+    if (!l) return { kind: 'pan' }
+    // A mirrored copy moves the other way round, so the one under the pointer sets the direction.
+    const copy = found?.copy ?? frameOf(l)
+    const from = undoMatrix(copy, p.x, p.y)
+    return { kind: 'move', id: l.id, copy, dx: l.x - from.x, dy: l.y - from.y }
   }
 
-  function turnWheel(delta: number) {
-    if (live.progress === 0 && delta) setDirection(delta > 0 ? 1 : -1)
+  function turnWheel(laps: number) {
+    if (live.progress === 0 && laps) setDirection(laps > 0 ? 1 : -1)
     const { curve } = get().art
-    const step = (delta * curve.dir) / (TAU * turnsOf(curve) * curve.repeat)
+    const step = (laps * curve.dir) / (turnsOf(curve) * copiesOf(curve))
     setProgress(live.progress + step)
     return step
   }
@@ -636,20 +689,22 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       bendShape(at, drag)
     } else if (drag.kind === 'wheel') {
       // Fast swipes arrive bundled. Unpacking them keeps a quick half turn from reading as backwards.
-      let delta = 0
+      let laps = 0
+      const { curve } = get().art
+      const { base: tilt } = pose(curve, live.progress)
       for (const step of e.getCoalescedEvents?.() ?? []) {
         const s = point(step)
         const q = toPaper(s.x, s.y)
         const a = Math.atan2(q.y, q.x)
-        delta += wrap(a - drag.angle)
+        laps += lapsBetween(curve, tilt, drag.angle, a)
         drag.angle = a
       }
       const angle = Math.atan2(p.y, p.x)
-      delta += wrap(angle - drag.angle)
+      laps += lapsBetween(curve, tilt, drag.angle, angle)
       drag.angle = angle
       // Close to the centre a tiny move is a huge turn, so ignore it.
       if (Math.hypot(p.x, p.y) * scale() > 14) {
-        const step = turnWheel(delta)
+        const step = turnWheel(laps)
         const dt = Math.max(0.004, (e.timeStamp - drag.time) / 1000)
         live.spin = live.spin * 0.6 + (step / dt) * 0.4
       }
@@ -661,12 +716,13 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     } else {
       const l = get().art.layers.find((x) => x.id === (drag as { id: string }).id)
       if (!l) return
+      const own = drag.kind === 'move' ? undoMatrix(drag.copy, p.x, p.y) : local(l, p)
       let to: Partial<Place>
-      if (drag.kind === 'move') to = { x: p.x + drag.dx, y: p.y + drag.dy }
+      if (drag.kind === 'move') to = { x: own.x + drag.dx, y: own.y + drag.dy }
       else if (drag.kind === 'scale') {
-        to = { scale: clamp(drag.ratio * Math.hypot(p.x - l.x, p.y - l.y), LIMITS.scale) }
+        to = { scale: clamp(drag.ratio * Math.hypot(own.x - l.x, own.y - l.y), LIMITS.scale) }
       } else {
-        const deg = drag.offset + (Math.atan2(p.y - l.y, p.x - l.x) * 180) / Math.PI
+        const deg = drag.offset + (Math.atan2(own.y - l.y, own.x - l.x) * 180) / Math.PI
         to = { rot: Math.round(deg - 360 * Math.round(deg / 360)) }
       }
       editLayer(l.id, to, drag.kind)
@@ -682,7 +738,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       const s = get()
       const { curve } = s.art
       // With snapping on, a curve that is all but closed clicks shut.
-      if (s.snap && (1 - live.progress) * turnsOf(curve) * curve.repeat < 8 / 360) {
+      if (s.snap && (1 - live.progress) * turnsOf(curve) * copiesOf(curve) < 8 / 360) {
         setProgress(1)
         keepInk()
       }
@@ -748,7 +804,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       live.spin = 0
       live.replay = null
       set({ mode: 'hand', playing: false, hint: false, pending: true })
-      turnWheel((degrees * Math.PI) / 180)
+      turnWheel(degrees / 360)
       if (live.progress >= 1) keepInk()
       wake()
     },

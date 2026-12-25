@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { parseArt } from './model'
 import { adopt, PALETTES, parseOwn, shuffle } from './palettes'
+import { STARTS } from './pattern'
 import { PRESETS, SHAPES, surprise } from './presets'
 import {
   blankArt,
@@ -27,6 +28,12 @@ import {
   applyPalette,
   editStyle,
   finishedLayer,
+  accident,
+  applyDraft,
+  choose,
+  revisit,
+  tryPattern,
+  vary,
 } from './store'
 
 const { curve, style } = PRESETS[0]!
@@ -41,6 +48,10 @@ beforeEach(() => {
     selected: null,
     notice: null,
     mode: 'hand',
+    history: [],
+    at: null,
+    generations: [],
+    held: [],
   })
 })
 
@@ -276,7 +287,7 @@ describe('saved work', () => {
     const got = parseArt(JSON.stringify({ paper: null, layers, curve: old, style: ink }))!.art
     expect(got.style).toMatchObject({ fill: 'blend', colors: ['#D9A520', '#D8432B'], line: 'dash' })
     expect(got.layers[0]).toMatchObject({ x: 1, style: { fill: 'solid', colors: ['#D9A520'] } })
-    expect(got.curve).toMatchObject({ wheel: 36, nest: 0, points: 0 })
+    expect(got.curve).toMatchObject({ wheel: 36, gears: [], points: 0 })
   })
 
   it('survives a round trip', () => {
@@ -314,8 +325,96 @@ describe('saved work', () => {
       ).not.toBeNull()
     }
     for (let i = 0; i < 300; i++) {
-      const s = surprise(i % 2 === 0)
+      const s = surprise(i % 2 === 0, Math.random)
       expect(parseArt(JSON.stringify(blankArt(s.curve, s.style)))).not.toBeNull()
     }
+  })
+})
+
+describe('variations', () => {
+  it('replaces the finished curve instead of piling up, one undo step each', () => {
+    drawOne()
+    const before = get().art
+    vary(1)
+    choose(get().generations[0]!.items[0]!)
+    choose(get().generations[0]!.items[1]!)
+    expect(get().art.layers).toHaveLength(1)
+    expect(get().art.layers[0]!.curve).toBe(get().generations[0]!.items[1]!.curve)
+    expect(finishedLayer(get())).toBeDefined()
+    undo()
+    undo()
+    expect(get().art).toBe(before)
+  })
+
+  it('changes only the selected layer', () => {
+    drawOne()
+    drawOne()
+    const [low, top] = get().art.layers
+    set({ selected: low!.id, tool: 'presets' })
+    accident()
+    expect(get().art.layers[0]!.curve).not.toBe(low!.curve)
+    expect(get().art.layers[1]).toBe(top)
+  })
+})
+
+describe('arranging', () => {
+  it('only counts once applied', () => {
+    drawOne()
+    const { art } = get()
+    tryPattern(STARTS.ring)
+    expect(get().art).toBe(art)
+    undo()
+    redo()
+    expect(get().draft).toBeNull()
+    tryPattern(STARTS.ring)
+    applyDraft()
+    expect(get().art.layers[0]!.pattern).toEqual(STARTS.ring)
+    expect(get().draft).toBeNull()
+  })
+})
+
+describe('history', () => {
+  it('branches after going back and loses nothing', () => {
+    drawOne()
+    const first = get().at!
+    drawOne()
+    const second = get().at!
+    revisit(first)
+    expect(get().art.layers).toHaveLength(1)
+    drawOne()
+    expect(get().history.map((n) => [n.parent, n.art.layers.length])).toEqual([
+      [null, 1],
+      [first, 2],
+      [first, 2],
+    ])
+    revisit(second)
+    expect(get().at).toBe(second)
+    undo()
+    expect(get().at).toBe(get().history[2]!.id)
+  })
+
+  it('starts a new line for a new artwork', () => {
+    drawOne()
+    newArt()
+    drawOne()
+    expect(get().history.map((n) => n.parent)).toEqual([null, null])
+  })
+
+  it('keeps edits made after going back apart from the state gone back to', () => {
+    drawOne()
+    const first = get().at!
+    const before = get().art.layers
+    revisit(first)
+    editStyle({ width: 5 })
+    drawOne()
+    expect(get().history[0]!.art.layers).toBe(before)
+    expect(get().history).toHaveLength(3)
+  })
+
+  it('remembers a transparent background', () => {
+    drawOne()
+    edit({ clear: true })
+    revisit(get().at!)
+    expect(get().art.clear).toBe(true)
   })
 })

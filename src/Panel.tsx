@@ -1,11 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { gcd, petalsOf, teethFor, turnOptions, turnsOf, type Curve } from './curve'
+import { gcd, petalsOf, teethFor, turnsOf, type Curve } from './curve'
 import { useText } from './i18n'
 import {
   FILLS,
   HOME,
   INKS,
-  isDark,
   LIMITS,
   MATERIALS,
   MAX_COLORS,
@@ -16,7 +15,11 @@ import {
 } from './model'
 import { adopt, MAX_OWN, PALETTES, RAINBOW, shuffle } from './palettes'
 import { copiesFor } from './params'
-import { PRESETS, SHAPES, surprise } from './presets'
+import { SHAPES } from './presets'
+import { Arrange } from './Arrange'
+import { ExplorePanel } from './Explore'
+import { GearChain } from './GearChain'
+import { Morph } from './Morph'
 import {
   applyPalette,
   duplicateLayer,
@@ -34,25 +37,26 @@ import {
   seal,
   set,
   setOwn,
+  setTool,
   useStore,
 } from './store'
 import { layerOf, paperOf } from './stage'
 import {
+  deg,
   Dial,
   IconButton,
+  pct,
   Pictures,
   Sample,
   Segmented,
   Slider,
   Swatches,
   Switch,
+  Tabs,
   Thumb,
   useSettled,
 } from './controls'
 import { Icon } from './icons'
-
-const pct = (v: number) => `${Math.round(v * 100)}%`
-const deg = (v: number) => `${v}°`
 
 /** What the design controls change: the curve being drawn, or a selected layer. */
 interface Target {
@@ -94,6 +98,8 @@ function ShapeTab({ target }: { target: Target }) {
     }),
     [seen],
   )
+  // While two curves blend, the settings of just one of them would do little or nothing.
+  if (curve.morph) return <Morph curve={curve} style={style} onCurve={onCurve} />
   return (
     <>
       <ul className="presets shapes">
@@ -146,14 +152,15 @@ function ShapeTab({ target }: { target: Target }) {
           onChange={(size) => onCurve({ size }, 'size')}
         />
       </div>
+      <Morph curve={curve} style={style} onCurve={onCurve} />
       <Advanced target={target} />
     </>
   )
 }
 
-function Group({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) {
+function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <details name="advanced" open={open}>
+    <details name="advanced">
       <summary>{title}</summary>
       <div className="stack">{children}</div>
     </details>
@@ -183,15 +190,9 @@ function AdvancedBody({ target: { curve, onCurve, onTeeth } }: { target: Target 
   const t = useText()
   const petals = petalsOf(curve)
   const turns = turnsOf(curve)
-  const options = turnOptions(Math.min(72, Math.max(2, petals)))
-  const nearest = options.reduce(
-    (best, q, i) => (Math.abs(q - turns) < Math.abs(options[best]! - turns) ? i : best),
-    0,
-  )
-  const inside = curve.mode === 'inside'
   /** A slider for one plain setting of the curve. */
   const plain = (
-    id: 'pen' | 'twist' | 'shrink' | 'taper' | 'wave' | 'waves' | 'nest' | 'nestSpeed' | 'phase',
+    id: 'twist' | 'shrink' | 'taper' | 'wave' | 'waves' | 'phase',
     label: string,
     step: number,
     shown: (v: number) => string,
@@ -208,65 +209,10 @@ function AdvancedBody({ target: { curve, onCurve, onTeeth } }: { target: Target 
       onChange={(v) => onCurve({ [id]: v }, id)}
     />
   )
-  const phase = plain('phase', t.phase, 5, deg, t.phaseHelp)
   return (
     <div className="advanced">
       <p className="closure">{t.closure(petals, turns)}</p>
-      <Group title={t.gearSet} open>
-        <Segmented
-          label={t.mode}
-          value={curve.mode}
-          options={[
-            { value: 'inside', label: t.inside },
-            { value: 'outside', label: t.outside },
-          ]}
-          // A wheel bigger than the ring only works outside, so it shrinks to fit when it goes in.
-          onChange={(mode) =>
-            onCurve({
-              mode,
-              wheel: mode === 'inside' ? Math.min(curve.wheel, curve.ring - 1) : curve.wheel,
-            })
-          }
-        />
-        <p className="help">{inside ? t.insideHelp : t.outsideHelp}</p>
-        <Slider
-          label={t.ring}
-          help={t.ringHelp}
-          min={LIMITS.ring[0]}
-          max={LIMITS.ring[1]}
-          value={curve.ring}
-          onChange={(ring) =>
-            onTeeth({ ring, wheel: inside ? Math.min(curve.wheel, ring - 1) : curve.wheel }, 'ring')
-          }
-        />
-        <Slider
-          label={t.wheel}
-          help={t.wheelHelp}
-          min={LIMITS.wheel[0]}
-          max={inside ? curve.ring - 1 : LIMITS.wheel[1]}
-          value={curve.wheel}
-          onChange={(wheel) => onTeeth({ wheel }, 'wheel')}
-        />
-        {options.length > 1 && petals <= 72 && (
-          <Slider
-            label={t.ratio}
-            help={t.ratioHelp}
-            min={0}
-            max={options.length - 1}
-            value={nearest}
-            shown={`${petals} : ${turns}`}
-            onChange={(i) => onTeeth(teethFor(petals, options[i]! / petals), 'turns')}
-          />
-        )}
-        <Slider
-          label={t.petals}
-          min={2}
-          max={72}
-          value={petals}
-          onChange={(v) => onTeeth(teethFor(v, curve.wheel / curve.ring), 'petals')}
-        />
-        {plain('pen', t.pen, 0.01, pct, t.penHelp)}
-      </Group>
+      <GearChain curve={curve} onCurve={onCurve} onTeeth={onTeeth} />
       <Group title={t.repeats}>
         <Slider
           label={t.copies}
@@ -295,12 +241,7 @@ function AdvancedBody({ target: { curve, onCurve, onTeeth } }: { target: Target 
       <Group title={t.waveSet}>
         {plain('wave', t.wave, 0.01, pct, t.waveHelp)}
         {curve.wave > 0 && plain('waves', t.waves, 1, (v) => `${v}×`, t.wavesHelp)}
-        {curve.wave > 0 && phase}
-      </Group>
-      <Group title={t.nestSet}>
-        {plain('nest', t.nest, 0.01, pct, t.nestHelp)}
-        {curve.nest > 0 && plain('nestSpeed', t.nestSpeed, 1, (v) => `${v}×`, t.nestSpeedHelp)}
-        {curve.nest > 0 && phase}
+        {curve.wave > 0 && plain('phase', t.phase, 5, deg, t.phaseHelp)}
       </Group>
       <Group title={t.resolution}>
         <Slider
@@ -577,45 +518,6 @@ function MotionTab() {
 
 type Tab = 'shape' | 'color' | 'stroke' | 'motion'
 
-function Tabs({ tabs, children }: { tabs: readonly Tab[]; children: (tab: Tab) => ReactNode }) {
-  const t = useText()
-  const [tab, setTab] = useState<Tab>('shape')
-  return (
-    <>
-      <div
-        className="tabs"
-        role="tablist"
-        aria-label={t.draw}
-        onKeyDown={(e) => {
-          const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
-          if (!by) return
-          const next = tabs[(tabs.indexOf(tab) + by + tabs.length) % tabs.length]!
-          setTab(next)
-          document.getElementById(`tab-${next}`)?.focus()
-        }}
-      >
-        {tabs.map((id) => (
-          <button
-            key={id}
-            id={`tab-${id}`}
-            type="button"
-            role="tab"
-            aria-selected={id === tab}
-            aria-controls="tab-body"
-            tabIndex={id === tab ? 0 : -1}
-            onClick={() => setTab(id)}
-          >
-            {t[id]}
-          </button>
-        ))}
-      </div>
-      <div className="stack" id="tab-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-        {children(tab)}
-      </div>
-    </>
-  )
-}
-
 function DesignTab({ tab, target }: { tab: Tab; target: Target }) {
   if (tab === 'shape') return <ShapeTab target={target} />
   if (tab === 'color') return <ColorTab target={target} />
@@ -638,7 +540,7 @@ function DrawPanel() {
     onPalette: applyPalette,
   }
   return (
-    <Tabs tabs={['shape', 'color', 'stroke', 'motion']}>
+    <Tabs label={t.draw} tabs={['shape', 'color', 'stroke', 'motion']}>
       {(tab) => (
         <>
           {finished && tab !== 'motion' && (
@@ -674,10 +576,11 @@ function SelectPanel({ layer }: { layer: Layer }) {
   }
   return (
     <>
-      <Tabs tabs={['shape', 'color', 'stroke']}>
+      <Tabs label={t.select} tabs={['shape', 'color', 'stroke']}>
         {(tab) => <DesignTab tab={tab} target={target} />}
       </Tabs>
       <div className="actions">
+        <IconButton icon="presets" text label={t.variations} onClick={() => setTool('presets')} />
         <IconButton icon="copy" text label={t.duplicate} onClick={() => duplicateLayer(id)} />
         <IconButton icon="trash" text label={t.remove} onClick={() => removeLayer(id)} />
       </div>
@@ -728,79 +631,56 @@ function LayersPanel() {
   const selected = useStore((s) => s.selected)
   if (!layers.length) return <p className="empty">{t.noLayers}</p>
   return (
-    <ol className="layers">
-      {layers.toReversed().map((l, i) => {
-        const on = l.id === selected
-        return (
-          <li key={l.id} data-on={on} data-off={!l.visible}>
-            <button
-              type="button"
-              className="layer-pick"
-              aria-pressed={on}
-              onClick={() => set({ selected: on ? null : l.id })}
-            >
-              <Thumb curve={l.curve} style={l.style} extent={l.extent} />
-              <span>{t.layerName(l.curve.ring / gcd(l.curve.ring, l.curve.wheel))}</span>
-            </button>
-            <IconButton
-              icon={l.visible ? 'eye' : 'eyeOff'}
-              label={l.visible ? t.hide : t.show}
-              onClick={() => {
-                seal()
-                editLayer(l.id, { visible: !l.visible })
-              }}
-            />
-            {on && (
-              <div className="layer-tools">
-                <IconButton
-                  icon="up"
-                  label={t.up}
-                  disabled={i === 0}
-                  onClick={() => moveLayer(l.id, 1)}
-                />
-                <IconButton
-                  icon="down"
-                  label={t.down}
-                  disabled={i === layers.length - 1}
-                  onClick={() => moveLayer(l.id, -1)}
-                />
-                <IconButton icon="copy" label={t.duplicate} onClick={() => duplicateLayer(l.id)} />
-                <IconButton icon="trash" label={t.remove} onClick={() => removeLayer(l.id)} />
-              </div>
-            )}
-          </li>
-        )
-      })}
-    </ol>
-  )
-}
-
-function PresetsPanel() {
-  const t = useText()
-  const lang = useStore((s) => s.lang)
-  return (
     <>
-      <button
-        type="button"
-        className="button wide"
-        onClick={() => {
-          const s = surprise(isDark(paperOf(get())))
-          loadCurve(s.curve, s.style)
-        }}
-      >
-        <Icon name="dice" />
-        {t.surprise}
-      </button>
-      <ul className="presets">
-        {PRESETS.map((p) => (
-          <li key={p.id}>
-            <button type="button" onClick={() => loadCurve(p.curve, p.style)}>
-              <Thumb curve={p.curve} style={p.style} />
-              <span>{p.name[lang]}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <ol className="layers">
+        {layers.toReversed().map((l, i) => {
+          const on = l.id === selected
+          return (
+            <li key={l.id} data-on={on} data-off={!l.visible}>
+              <button
+                type="button"
+                className="layer-pick"
+                aria-pressed={on}
+                onClick={() => set({ selected: on ? null : l.id, draft: null })}
+              >
+                <Thumb curve={l.curve} style={l.style} extent={l.extent} />
+                <span>{t.layerName(l.curve.ring / gcd(l.curve.ring, l.curve.wheel))}</span>
+              </button>
+              <IconButton
+                icon={l.visible ? 'eye' : 'eyeOff'}
+                label={l.visible ? t.hide : t.show}
+                onClick={() => {
+                  seal()
+                  editLayer(l.id, { visible: !l.visible })
+                }}
+              />
+              {on && (
+                <div className="layer-tools">
+                  <IconButton
+                    icon="up"
+                    label={t.up}
+                    disabled={i === 0}
+                    onClick={() => moveLayer(l.id, 1)}
+                  />
+                  <IconButton
+                    icon="down"
+                    label={t.down}
+                    disabled={i === layers.length - 1}
+                    onClick={() => moveLayer(l.id, -1)}
+                  />
+                  <IconButton
+                    icon="copy"
+                    label={t.duplicate}
+                    onClick={() => duplicateLayer(l.id)}
+                  />
+                  <IconButton icon="trash" label={t.remove} onClick={() => removeLayer(l.id)} />
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+      <Arrange />
     </>
   )
 }
@@ -810,10 +690,10 @@ export function Panel() {
   const tool = useStore((s) => s.tool)
   const layer = useStore(layerOf)
   if (tool === 'draw') return <DrawPanel />
+  if (tool === 'presets') return <ExplorePanel />
   return (
     <div className="stack">
       <h2>{t[tool]}</h2>
-      {tool === 'presets' && <PresetsPanel />}
       {tool === 'layers' && <LayersPanel />}
       {(tool === 'select' || tool === 'transform') && !layer && (
         <p className="empty">{t.noSelection}</p>

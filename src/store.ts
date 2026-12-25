@@ -1,6 +1,19 @@
 import { useSyncExternalStore } from 'react'
 import { carryProgress, type Curve } from './curve'
-import { HOME, MAX_LAYERS, PAPER, parseArt, type Art, type Layer, type Style } from './model'
+import { evolve, newSeed, type Design, type Part, type Strength } from './evolve'
+import { parseHistory, prune, type Node } from './history'
+import {
+  HOME,
+  isDark,
+  MAX_LAYERS,
+  PAPER,
+  parseArt,
+  type Art,
+  type Layer,
+  type Style,
+} from './model'
+import { drawPiece } from './paint'
+import type { Pattern } from './pattern'
 import type { Param } from './params'
 import { parseOwn, type Palette } from './palettes'
 import { PRESETS } from './presets'
@@ -15,6 +28,16 @@ export interface Moment {
   art: Art
   progress: number
   pending: boolean
+  /** Its place in the history. */
+  at: string | null
+}
+
+/** Six relatives of one design, and what they were made from. */
+export interface Generation {
+  base: Design
+  items: Design[]
+  seed: number
+  strength: Strength
 }
 
 export interface State {
@@ -25,6 +48,17 @@ export interface State {
   /** Phone sheet or desktop panel. */
   panel: boolean
   selected: string | null
+  /** Layers shown in place of the real ones, to try something out. Never saved. */
+  draft: Layer[] | null
+  /** Generations of variations, oldest first, and the one on show. */
+  generations: Generation[]
+  generation: number
+  strength: Strength
+  /** Parts of the design that variations leave alone. */
+  held: Part[]
+  /** Earlier states of the artwork, and the one being worked on. */
+  history: Node[]
+  at: string | null
   /** How the current curve gets drawn. */
   mode: Mode
   playing: boolean
@@ -64,6 +98,9 @@ export interface State {
 
 const KEY = 'orbit-studio-art'
 const OWN_KEY = 'orbit-studio-palettes'
+const HISTORY_KEY = 'orbit-studio-history'
+/** Most generations kept to go back to. */
+const MOST_GENERATIONS = 12
 const UNDO_STEPS = 100
 
 const store = {
@@ -74,11 +111,20 @@ const store = {
       return null
     }
   },
-  write(key: string, value: string) {
+  /** False when storage is full or blocked. The studio still works, it just cannot remember. */
+  write(key: string, value: string): boolean {
     try {
       localStorage.setItem(key, value)
+      return true
     } catch {
-      // Storage is full or blocked. The studio still works, it just cannot remember.
+      return false
+    }
+  },
+  drop(key: string) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      // Blocked, so there is nothing to drop.
     }
   },
 }
@@ -92,27 +138,50 @@ export const blankArt = (curve: Curve, style: Style): Art => ({
 })
 
 const saved = parseArt(store.read(KEY))
-/** Reopening a finished piece picks up where it was: its last curve is still the one being adjusted. */
-const resting = (() => {
-  const top = saved?.art.layers.at(-1)
-  if (!saved || !top || saved.pending || saved.progress > 0 || top.extent < 1) return false
-  const { curve, style } = saved.art
-  if (JSON.stringify([top.curve, top.style]) !== JSON.stringify([curve, style])) return false
-  Object.assign(saved.art, { curve: top.curve, style: top.style })
-  return true
+/**
+ * A finished piece picks up where it was: its last curve is still the one being adjusted. Saving
+ * splits the two apart, so this joins them again.
+ */
+function relink(art: Art): Art | null {
+  const top = art.layers.at(-1)
+  if (!top || top.extent < 1) return null
+  const { curve, style } = art
+  if (JSON.stringify([top.curve, top.style]) !== JSON.stringify([curve, style])) return null
+  return { ...art, curve: top.curve, style: top.style }
+}
+const resting = saved && !saved.pending && !saved.progress ? relink(saved.art) : null
+const art = resting ?? saved?.art ?? null
+const at = (() => {
+  try {
+    return (JSON.parse(store.read(KEY) ?? 'null') as { at?: unknown } | null)?.at ?? null
+  } catch {
+    return null
+  }
 })()
+const content = (a: Art) => JSON.stringify([a.layers, a.paper, a.clear])
+/** The state being worked on shares its layers with the artwork, which is how `note` sees no change. */
+const history = parseHistory(store.read(HISTORY_KEY)).map((n) =>
+  art && n.id === at && content(n.art) === content(art) ? { ...n, art } : n,
+)
 const root = typeof document === 'undefined' ? null : document.documentElement
 const calm =
   typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 const first = PRESETS[0]!
 
 let state: State = {
-  art: saved?.art ?? blankArt(first.curve, first.style),
+  art: art ?? blankArt(first.curve, first.style),
   past: [],
   future: [],
   tool: 'draw',
   panel: typeof innerWidth !== 'undefined' && innerWidth >= 900,
   selected: null,
+  draft: null,
+  generations: [],
+  generation: 0,
+  strength: 'creative',
+  held: [],
+  history,
+  at: history.find((n) => n.id === at)?.id ?? null,
   mode: !saved && !calm ? 'auto' : 'hand',
   playing: !saved && !calm,
   reverse: false,
@@ -168,6 +237,10 @@ export function set(patch: Partial<State>) {
 export const useStore = <T>(select: (s: State) => T): T =>
   useSyncExternalStore(subscribe, () => select(state))
 
+/** The canvas draws with the wheel. Otherwise it picks and moves finished curves. */
+export const isDrawing = (s: Pick<State, 'tool' | 'selected'>) =>
+  s.tool === 'draw' || (s.tool === 'presets' && !s.selected)
+
 const progressListeners = new Set<(p: number) => void>()
 export const onProgress = (fn: (p: number) => void) => {
   progressListeners.add(fn)
@@ -199,6 +272,7 @@ const now = (): Moment => ({
   art: state.art,
   progress: live.progress,
   pending: state.pending,
+  at: state.at,
 })
 
 /** Changes the artwork. Calls that share a `key` before the next `seal` become one undo step. */
@@ -212,6 +286,7 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
       future: state.future,
       progress: live.progress,
       pending: state.pending,
+      at: state.at,
       mark,
     }
   mark = live.progress
@@ -220,18 +295,81 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
     past: merge ? state.past : [...state.past, now()].slice(-UNDO_STEPS),
     future: [],
     notice: null,
+    draft: null,
     ...extra,
   })
+  clearTimeout(noting)
+  noting = setTimeout(note, 500)
 }
 
 /** Takes back the run of edits still open under `key`, as if it never happened. */
 export function cancelEdit(key: string) {
   if (openKey !== key || !before) return
   openKey = null
-  const { art, past, future, progress, pending } = before
-  set({ art, past, future, pending })
+  const { art, past, future, progress, pending, at } = before
+  clearTimeout(noting)
+  set({ art, at, past, future, pending })
   setProgress(progress)
   mark = before.mark
+}
+
+// --- History ---
+
+/** The state that was gone back to. Going on from it starts a branch, even if nothing followed it. */
+let revisited: string | null = null
+let noting: ReturnType<typeof setTimeout> | undefined
+
+function picture(art: Art): string {
+  if (typeof document === 'undefined') return ''
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 128
+  drawPiece(
+    canvas,
+    art.layers.filter((l) => l.visible),
+    art.paper ?? PAPER[state.theme],
+  )
+  return canvas.toDataURL('image/webp', 0.7)
+}
+
+/**
+ * Writes the artwork into the history. Small edits update the newest state. A milestone, or any
+ * change after going back, adds a state of its own.
+ */
+function note(milestone = false) {
+  clearTimeout(noting)
+  const { art, at, pending } = state
+  const old = state.history.find((n) => n.id === at)
+  if (!art.layers.length && !old) return
+  const was = old?.art
+  if (was?.layers === art.layers && was.paper === art.paper && was.clear === art.clear) return
+  const open = old && old.id !== revisited && !state.history.some((n) => n.parent === old.id)
+  const next = { art, pending, thumb: picture(art) }
+  if (open && !milestone) {
+    return set({ history: state.history.map((n) => (n === old ? { ...n, ...next } : n)) })
+  }
+  const id = newId()
+  const parent = old ? old.id : null
+  set({ history: prune([...state.history, { id, parent, ...next }], id), at: id })
+}
+
+/** Goes back to an earlier state. What came after it stays in the history. */
+export function revisit(id: string) {
+  // First, as it may update the very state being gone back to.
+  note()
+  const node = state.history.find((n) => n.id === id)
+  if (!node) return
+  seal()
+  stopMotion()
+  const linked = node.pending ? null : relink(node.art)
+  edit(linked ?? node.art, null, {
+    at: id,
+    pending: !linked,
+    playing: false,
+    selected: null,
+  })
+  revisited = id
+  setProgress(0)
+  mark = 0
 }
 
 function stopMotion() {
@@ -249,13 +387,16 @@ function travel(from: 'past' | 'future') {
   let rest = state[from].slice(0, -1)
   if (from === 'past' && (inked || (!step && inkShown() > 0))) {
     // Take back only the ink drawn since the last step, and leave the list alone.
-    step = { art: state.art, progress: inked ? mark : 0, pending: true }
+    step = { art: state.art, progress: inked ? mark : 0, pending: true, at: state.at }
     rest = state.past
   }
   if (!step) return
-  const { art, progress, pending } = step
+  const { art, progress, pending, at } = step
+  clearTimeout(noting)
   set({
     art,
+    at,
+    draft: null,
     [from]: rest,
     [to]: [...state[to], now()],
     playing: false,
@@ -290,7 +431,9 @@ export function keepInk() {
     style: art.style,
     extent: live.progress,
     visible: true,
+    pattern: null,
   }
+  note()
   seal()
   // Undoing a closed curve should give an empty ring, not a finished curve waiting to be kept.
   if (layer.extent === 1) live.progress = 0
@@ -300,6 +443,7 @@ export function keepInk() {
   setProgress(0)
   mark = 0
   set({ playing: false, pending: false })
+  note(true)
 }
 
 /** Draws the rest of the curve at once. */
@@ -310,9 +454,10 @@ export function finish() {
 }
 
 export function newArt() {
+  note()
   seal()
   stopMotion()
-  edit({ layers: [], paper: null })
+  edit({ layers: [], paper: null }, null, { at: null })
   setProgress(0)
   mark = 0
   set({ playing: false, pending: true, selected: null, notice: 'cleared', tool: 'draw' })
@@ -372,7 +517,7 @@ export function editTeeth(patch: Partial<Curve>, key: string) {
 /** Focus mode only draws and plays, so other tools step aside. */
 export function setFocus(focus: boolean) {
   if (focus && state.tool !== 'presets') setTool('draw')
-  set({ focus, ...(focus && { selected: null }) })
+  set({ focus, ...(focus && { selected: null, draft: null }) })
 }
 
 /** Travel direction follows the first drag. It mirrors nothing visible, so it is not an undo step. */
@@ -426,9 +571,82 @@ export function loadCurve(curve: Curve, style: Style, draw = true) {
   } else if (state.mode !== 'gesture') set({ mode: 'auto', playing: true, reverse: false })
 }
 
+// --- Variations ---
+
+/** What variations are made from and applied to. */
+export function subject(s: State): Design & { is: 'selected' | 'finished' | 'next' } {
+  const layer = s.art.layers.find((l) => l.id === s.selected)
+  if (layer) return { curve: layer.curve, style: layer.style, is: 'selected' }
+  const { curve, style } = s.art
+  return { curve, style, is: finishedLayer(s) ? 'finished' : 'next' }
+}
+
+/** Puts a design in the subject's place, as one undo step. */
+export function choose({ curve, style }: Design) {
+  const { is } = subject(state)
+  if (is === 'next') return loadCurve(curve, style)
+  note()
+  seal()
+  if (is === 'selected') editLayer(state.selected!, { curve, style })
+  else editDesign({ curve, style }, null)
+  note(true)
+}
+
+/** Makes six relatives of the subject. */
+export function vary(seed = newSeed()) {
+  const { strength, held } = state
+  const { curve, style } = subject(state)
+  const base = { curve, style }
+  const dark = isDark(state.art.paper ?? PAPER[state.theme])
+  const items = evolve(base, seed, strength, held, dark)
+  const generations = [...state.generations, { base, items, seed, strength }].slice(
+    -MOST_GENERATIONS,
+  )
+  set({ generations, generation: generations.length - 1, draft: null })
+}
+
+/** Makes relatives and puts one on the paper straight away. */
+export function accident() {
+  vary()
+  choose(state.generations.at(-1)!.items[0]!)
+}
+
+// --- Arrangements ---
+
+/** Shows the selected layer, or all of them, repeated around the paper. Nothing is changed yet. */
+export function tryPattern(pattern: Pattern | null) {
+  const { selected, art } = state
+  set({
+    draft: art.layers.map((l) => (!selected || l.id === selected ? { ...l, pattern } : l)),
+  })
+}
+
+/** Shows two designs next to each other. */
+export function compare(left: Design, right: Design) {
+  const side = (d: Design, x: number): Layer => ({
+    ...HOME,
+    ...d,
+    id: `side${x}`,
+    x,
+    scale: 0.5 / d.curve.size,
+    extent: 1,
+    visible: true,
+    pattern: null,
+  })
+  set({ draft: [side(left, -212), side(right, 212)], playing: false })
+}
+
+export function applyDraft() {
+  if (!state.draft) return
+  note()
+  seal()
+  edit({ layers: state.draft })
+  note(true)
+}
+
 export function setMode(mode: Mode) {
   stopMotion()
-  const drawing = state.tool === 'draw' || state.tool === 'presets'
+  const drawing = isDrawing(state)
   set({
     mode,
     playing: false,
@@ -460,8 +678,16 @@ export function replay() {
 
 export function setTool(tool: Tool) {
   seal()
-  const drawing = tool === 'draw' || tool === 'presets'
-  set({ tool, panel: true, playing: state.playing && drawing, hint: state.hint && drawing })
+  const selected = tool === 'draw' ? null : state.selected
+  const drawing = isDrawing({ tool, selected })
+  set({
+    tool,
+    selected,
+    draft: null,
+    panel: true,
+    playing: state.playing && drawing,
+    hint: state.hint && drawing,
+  })
   if (!drawing) live.spin = 0
 }
 
@@ -483,6 +709,17 @@ if (typeof window !== 'undefined') {
   const opening = state.art
   let last = ''
   let timer = 0
+  let historyTimer = 0
+  const saveHistory = () => {
+    clearTimeout(historyTimer)
+    historyTimer = 0
+    store.write(HISTORY_KEY, JSON.stringify(state.history))
+  }
+  const saveAll = () => {
+    note()
+    save()
+    if (historyTimer) saveHistory()
+  }
   const save = () => {
     // Someone who only watched the opening has made nothing yet, so they should see it again.
     if (state.art === opening && state.hint) return
@@ -490,19 +727,36 @@ if (typeof window !== 'undefined') {
       ...state.art,
       progress: live.progress,
       pending: state.pending,
+      at: state.at,
     })
-    if (json !== last) store.write(KEY, (last = json))
+    if (json === last) return
+    last = json
+    // The artwork matters more than its history, so that goes first when space runs out.
+    if (!store.write(KEY, json)) {
+      store.drop(HISTORY_KEY)
+      store.write(KEY, json)
+    }
   }
+  // Work from before there was a history becomes its first state.
+  if (!state.at) note()
   let savedArt = state.art
+  let savedAt = state.at
+  let savedHistory = history
   subscribe(() => {
-    if (state.art === savedArt) return
+    if (state.history !== savedHistory) {
+      savedHistory = state.history
+      clearTimeout(historyTimer)
+      historyTimer = window.setTimeout(saveHistory, 600)
+    }
+    if (state.art === savedArt && state.at === savedAt) return
     savedArt = state.art
+    savedAt = state.at
     clearTimeout(timer)
     timer = window.setTimeout(save, 400)
   })
   // Phones often drop a hidden tab without a pagehide.
-  document.addEventListener('visibilitychange', () => document.hidden && save())
-  addEventListener('pagehide', save)
+  document.addEventListener('visibilitychange', () => document.hidden && saveAll())
+  addEventListener('pagehide', saveAll)
   addEventListener('pointerup', seal)
   addEventListener('keyup', seal)
 }

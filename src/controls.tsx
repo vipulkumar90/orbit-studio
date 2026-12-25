@@ -8,10 +8,13 @@ import {
   type ReactNode,
 } from 'react'
 import type { Curve } from './curve'
-import { useText } from './i18n'
+import { useText, type Dict } from './i18n'
 import { Icon, type IconName } from './icons'
 import type { Style } from './model'
 import { drawSample, drawThumb } from './paint'
+
+export const pct = (v: number) => `${Math.round(v * 100)}%`
+export const deg = (v: number) => `${v}°`
 
 export function IconButton(props: {
   icon: IconName
@@ -328,5 +331,52 @@ export function Menu(props: {
       </button>
       {open && <div className="menu-body">{props.children(() => setOpen(false))}</div>}
     </div>
+  )
+}
+
+/** Names of tabs are keys of the dictionary. */
+type TabName = { [K in keyof Dict]: Dict[K] extends string ? K : never }[keyof Dict]
+
+export function Tabs<T extends TabName>(props: {
+  label: string
+  tabs: readonly T[]
+  children: (tab: T) => ReactNode
+}) {
+  const t = useText()
+  const { tabs } = props
+  const [tab, setTab] = useState<T>(tabs[0]!)
+  return (
+    <>
+      <div
+        className="tabs"
+        role="tablist"
+        aria-label={props.label}
+        onKeyDown={(e) => {
+          const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+          if (!by) return
+          const next = tabs[(tabs.indexOf(tab) + by + tabs.length) % tabs.length]!
+          setTab(next)
+          document.getElementById(`tab-${next}`)?.focus()
+        }}
+      >
+        {tabs.map((id) => (
+          <button
+            key={id}
+            id={`tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={id === tab}
+            aria-controls="tab-body"
+            tabIndex={id === tab ? 0 : -1}
+            onClick={() => setTab(id)}
+          >
+            {t[id] as string}
+          </button>
+        ))}
+      </div>
+      <div className="stack" id="tab-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        {props.children(tab)}
+      </div>
+    </>
   )
 }

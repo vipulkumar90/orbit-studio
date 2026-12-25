@@ -1,4 +1,4 @@
-import { copyAt, petalsOf, trace, type Curve } from './curve'
+import { copiesOf, copyAt, petalsOf, trace, type Curve } from './curve'
 import type { Material, Style } from './model'
 
 /**
@@ -98,7 +98,7 @@ export const toned = (hex: string, tone = 0) =>
 /** Pieces of one colour that `flow` and `cycle` split the line into, or 0 when one paint does it all. */
 export function piecesOf(s: Style, c: Curve): number {
   if (s.colors.length < 2) return 0
-  if (s.fill === 'cycle') return c.repeat > 1 ? c.repeat : petalsOf(c)
+  if (s.fill === 'cycle') return copiesOf(c) > 1 ? copiesOf(c) : petalsOf(c)
   return s.fill === 'flow' ? Math.min(480, Math.max(120, s.cycles * s.colors.length * 14)) : 0
 }
 
@@ -130,13 +130,14 @@ export function walk(
   point: (x: number, y: number, start: boolean) => void,
 ) {
   const { steps, copies, lengths } = trace(curve)
+  const count = copies.length
   const side = (pass.side ?? 0) * width
   const sway = (pass.sway ?? 0) * width
   const shift = (pass.light ?? 0) * width * -0.707
   const bent = side !== 0 || sway !== 0
-  for (let copy = copyAt(curve, from).copy; copy < curve.repeat; copy++) {
-    const a = Math.max(0, from * curve.repeat - copy) * steps
-    const b = Math.min(1, to * curve.repeat - copy) * steps
+  for (let copy = copyAt(curve, from).copy; copy < count; copy++) {
+    const a = Math.max(0, from * count - copy) * steps
+    const b = Math.min(1, to * count - copy) * steps
     if (b <= 0) return
     if (a >= b) continue
     const pts = copies[copy]!
@@ -184,8 +185,8 @@ export function runs(style: Style, curve: Curve, pass: Pass, from: number, to: n
   for (let k = Math.floor(from * pieces) + 1; k < to * pieces; k++) cuts.push(k / pieces)
   // Every copy starts its dashes afresh; a stroke that starts at 0 gets that for free.
   if (dashed && (from > 0 || pieces)) {
-    for (let k = Math.floor(from * curve.repeat) + 1; k < to * curve.repeat; k++)
-      cuts.push(k / curve.repeat)
+    for (let k = Math.floor(from * copiesOf(curve)) + 1; k < to * copiesOf(curve); k++)
+      cuts.push(k / copiesOf(curve))
   }
   cuts.sort((a, b) => a - b)
   for (let i = 1; i < cuts.length; i++) {

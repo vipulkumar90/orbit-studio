@@ -17,6 +17,7 @@ import {
   edit,
   finish,
   get,
+  isDrawing,
   inkShown,
   keepInk,
   live,
@@ -263,7 +264,7 @@ function Tools({ phone }: { phone: boolean }) {
           key={id}
           icon={id}
           text
-          label={t[id]}
+          label={t[id === 'presets' ? 'explore' : id]}
           pressed={id === tool}
           // On a phone, tapping the open tool again puts its sheet away.
           onClick={() => (id === tool && (panel || phone) ? set({ panel: !panel }) : setTool(id))}
@@ -356,7 +357,7 @@ function PlayButton() {
 
 /** Dock controls work from any tool, by going back to drawing first. */
 const useToDraw = () => {
-  const drawing = useStore((s) => s.tool === 'draw' || s.tool === 'presets')
+  const drawing = useStore(isDrawing)
   return () => {
     if (!drawing) setTool('draw')
   }
@@ -364,9 +365,9 @@ const useToDraw = () => {
 
 function Dock({ phone, slim }: { phone: boolean; slim: boolean }) {
   const t = useText()
-  const { mode, playing, inking, speed, reverse, loop, snap, tool } = useStore((s) => s)
+  const { mode, playing, inking, speed, reverse, loop, snap } = useStore((s) => s)
   const toDraw = useToDraw()
-  const drawing = tool === 'draw' || tool === 'presets'
+  const drawing = useStore(isDrawing)
   const switcher = phone && !slim && <ModeSwitch />
   if (mode === 'gesture') {
     return (
@@ -555,14 +556,13 @@ function Notice() {
 export function App() {
   const t = useText()
   const phone = !useWide()
-  const tool = useStore((s) => s.tool)
   const panel = useStore((s) => s.panel)
   const lang = useStore((s) => s.lang)
   const canvas = useRef<HTMLCanvasElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
   const stage = useRef<Stage | null>(null)
   const focus = useStore((s) => s.focus)
-  const drawing = tool === 'draw' || tool === 'presets'
+  const drawing = useStore(isDrawing)
 
   useEffect(() => {
     stage.current = createStage(canvas.current!)
@@ -610,7 +610,7 @@ export function App() {
       // The rest would fight with the control that has focus.
       if (el.closest('button, input, label')) return
       const s = get()
-      const drawingNow = s.tool === 'draw' || s.tool === 'presets'
+      const drawingNow = isDrawing(s)
       if (key === ' ') {
         if (!drawingNow) setTool('draw')
         togglePlay()

@@ -1,4 +1,5 @@
 import { isColors, MAX_COLORS } from './model'
+import { pick } from './random'
 
 export interface Palette {
   id: string
@@ -56,8 +57,6 @@ export const PALETTES: Palette[] = [
 
 /** Evenly bright all the way round, so no stretch of the line drops out. */
 export const RAINBOW = ['#E2474B', '#EC9A2E', '#C9C234', '#3FAE6B', '#3A8FD6', '#9A5BC8']
-
-const pick = <T>(from: readonly T[]): T => from[Math.floor(Math.random() * from.length)]!
 
 /** New colours for every slot that is not locked. They all come from one palette, so they get along. */
 export function shuffle(colors: string[], locked: boolean[]): string[] {
