@@ -9,10 +9,16 @@ export type Lang = 'en' | 'ja'
 export type Mode = 'hand' | 'auto' | 'gesture'
 export type Theme = 'light' | 'dark'
 
+/** One undo step: the artwork and how much of the current curve was inked. */
+export interface Moment {
+  art: Art
+  progress: number
+}
+
 export interface State {
   art: Art
-  past: Art[]
-  future: Art[]
+  past: Moment[]
+  future: Moment[]
   tool: Tool
   /** Phone sheet or desktop panel. */
   panel: boolean
@@ -154,21 +160,32 @@ setProgress(saved?.progress ?? (calm ? 0.35 : 0))
 
 let openKey: string | null = null
 /** How things stood before the open run of edits, for `cancelEdit`. */
-let before: { art: Art; past: Art[]; future: Art[]; progress: number } | null = null
+let before: (Moment & { past: Moment[]; future: Moment[]; mark: number }) | null = null
+/** Progress when the undo list last changed. Ink drawn since then is its own undo step. */
+let mark = 0
 /** Ends the current run of small edits, so the next one gets its own undo step. */
 export const seal = () => {
   openKey = null
 }
+
+const now = (): Moment => ({ art: state.art, progress: live.progress })
 
 /** Changes the artwork. Calls that share a `key` before the next `seal` become one undo step. */
 export function edit(patch: Partial<Art>, key: string | null = null, extra: Partial<State> = {}) {
   const merge = key !== null && key === openKey
   openKey = key
   if (!merge)
-    before = { art: state.art, past: state.past, future: state.future, progress: live.progress }
+    before = {
+      art: state.art,
+      past: state.past,
+      future: state.future,
+      progress: live.progress,
+      mark,
+    }
+  mark = live.progress
   set({
     art: { ...state.art, ...patch },
-    past: merge ? state.past : [...state.past, state.art].slice(-UNDO_STEPS),
+    past: merge ? state.past : [...state.past, now()].slice(-UNDO_STEPS),
     future: [],
     notice: null,
     ...extra,
@@ -179,9 +196,10 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
 export function cancelEdit(key: string) {
   if (openKey !== key || !before) return
   openKey = null
-  const { progress, ...rest } = before
-  set(rest)
+  const { art, past, future, progress } = before
+  set({ art, past, future })
   setProgress(progress)
+  mark = before.mark
 }
 
 function stopMotion() {
@@ -193,25 +211,28 @@ function stopMotion() {
 function travel(from: 'past' | 'future') {
   seal()
   stopMotion()
-  // Half-drawn ink is not in the undo list yet, so the first undo lifts it off the paper.
-  if (from === 'past' && inkShown() > 0) {
-    set({ playing: false })
-    setProgress(0)
-    return
-  }
-  const art = state[from].at(-1)
-  if (!art) return
-  setProgress(0)
   const to = from === 'past' ? 'future' : 'past'
+  const inked = state.mode !== 'gesture' && live.progress !== mark
+  let step = state[from].at(-1)
+  let rest = state[from].slice(0, -1)
+  if (from === 'past' && (inked || (!step && inkShown() > 0))) {
+    // Take back only the ink drawn since the last step, and leave the list alone.
+    step = { art: state.art, progress: inked ? mark : 0 }
+    rest = state.past
+  }
+  if (!step) return
+  const { art, progress } = step
   set({
     art,
-    [from]: state[from].slice(0, -1),
-    [to]: [...state[to], state.art],
+    [from]: rest,
+    [to]: [...state[to], now()],
     playing: false,
     pending: true,
     notice: null,
     selected: art.layers.some((l) => l.id === state.selected) ? state.selected : null,
   })
+  setProgress(progress)
+  mark = progress
 }
 export const undo = () => travel('past')
 export const redo = () => travel('future')
@@ -239,10 +260,13 @@ export function keepInk() {
     visible: true,
   }
   seal()
+  // Undoing a closed curve should give an empty ring, not a finished curve waiting to be kept.
+  if (layer.extent === 1) live.progress = 0
   // The paper now belongs to the artwork, so a theme switch cannot hide its ink.
   edit({ layers: [...art.layers, layer], paper: art.paper ?? PAPER[theme] })
   if (layer.extent === 1) live.closed = { layer, at: performance.now() }
   setProgress(0)
+  mark = 0
   set({ playing: false, pending: false })
 }
 
@@ -258,6 +282,7 @@ export function newArt() {
   stopMotion()
   edit({ layers: [], paper: null })
   setProgress(0)
+  mark = 0
   set({ playing: false, pending: true, selected: null, notice: 'cleared', tool: 'draw' })
 }
 
@@ -266,10 +291,19 @@ export const editCurve = (patch: Partial<Curve>, key: string | null = null) =>
 
 /** Changes teeth without making the wheel jump to another part of the ring. */
 export function editTeeth(patch: Partial<Curve>, key: string) {
-  const before = state.art.curve
-  const progress = live.progress && carryProgress(before, { ...before, ...patch }, live.progress)
+  const last = { curve: state.art.curve, progress: live.progress }
   editCurve(patch, key)
-  if (progress !== live.progress) setProgress(progress)
+  // Measure from where the drag began: a wheel that closes sooner holds less ink, and stepping
+  // through one on the way to another size must not throw the rest away.
+  const from = state.playing ? last : { curve: before!.art.curve, progress: before!.progress }
+  if (from.progress) setProgress(carryProgress(from.curve, state.art.curve, from.progress))
+  mark = live.progress
+}
+
+/** Focus mode only draws and plays, so other tools step aside. */
+export function setFocus(focus: boolean) {
+  if (focus && state.tool !== 'presets') setTool('draw')
+  set({ focus, ...(focus && { selected: null }) })
 }
 
 /** Travel direction follows the first drag. It mirrors nothing visible, so it is not an undo step. */
@@ -314,6 +348,7 @@ export function loadCurve(curve: Curve, style: Style) {
   stopMotion()
   edit({ curve, style }, null, { pending: true, hint: false })
   setProgress(0)
+  mark = 0
   // In gesture mode the new shape is there to be pulled about, not played.
   if (state.mode !== 'gesture') set({ mode: 'auto', playing: true, reverse: false })
 }

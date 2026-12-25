@@ -25,6 +25,7 @@ import {
   removeLayer,
   restart,
   set,
+  setFocus,
   setLang,
   setMode,
   setProgress,
@@ -182,7 +183,7 @@ function ViewMenu({ phone, onFit }: { phone: boolean; onFit: () => void }) {
               >
                 {t.fit}
               </button>
-              <button type="button" className="button" onClick={() => set({ focus: true })}>
+              <button type="button" className="button" onClick={() => setFocus(true)}>
                 {t.focus}
               </button>
               {document.fullscreenEnabled && (
@@ -240,7 +241,7 @@ function TopBar({ phone, onFit }: { phone: boolean; onFit: () => void }) {
       {!phone && <ModeSwitch />}
       <div className="row end">
         <ViewMenu phone={phone} onFit={onFit} />
-        {!phone && <IconButton icon="focus" label={t.focus} onClick={() => set({ focus: true })} />}
+        {!phone && <IconButton icon="focus" label={t.focus} onClick={() => setFocus(true)} />}
         {!phone && document.fullscreenEnabled && (
           <IconButton icon="fullscreen" label={t.fullscreen} onClick={toggleFullscreen} />
         )}
@@ -300,7 +301,9 @@ function ProgressBar() {
       onInput={(e) => {
         live.spin = 0
         live.replay = null
-        set({ playing: false, hint: false })
+        // The timeline moves real ink, which gesture mode does not show.
+        const { mode } = get()
+        set({ playing: false, hint: false, mode: mode === 'gesture' ? 'auto' : mode })
         setProgress(Number(e.currentTarget.value))
       }}
       onPointerUp={settle}
@@ -468,7 +471,7 @@ function FocusDock() {
       <div className="dock">
         <PlayButton />
         <ProgressBar />
-        <IconButton icon="close" label={t.unfocus} onClick={() => set({ focus: false })} />
+        <IconButton icon="close" label={t.unfocus} onClick={() => setFocus(false)} />
       </div>
     </div>
   )
@@ -597,9 +600,9 @@ export function App() {
       // Letters typed in a list pick an option there.
       if (e.altKey || el.closest('select')) return
       const next = KEYS[key]
-      if (next) return setTool(next)
-      if (key === 'f') return set({ focus: !get().focus })
-      if (key === 'escape' && get().focus) return set({ focus: false })
+      if (next) return get().focus ? undefined : setTool(next)
+      if (key === 'f') return setFocus(!get().focus)
+      if (key === 'escape' && get().focus) return setFocus(false)
       if (key === '+' || key === '=') return stage.current?.zoomBy(1.25)
       if (key === '-') return stage.current?.zoomBy(0.8)
       if (key === '0') return stage.current?.fit()

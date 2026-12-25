@@ -4,6 +4,8 @@ import { PRESETS, surprise } from './presets'
 import {
   blankArt,
   duplicateLayer,
+  edit,
+  loadCurve,
   editCurve,
   get,
   keepInk,
@@ -26,7 +28,7 @@ import {
 const { curve, style } = PRESETS[0]!
 
 beforeEach(() => {
-  setProgress(0)
+  newArt() // clears the undo mark along with the ink
   seal()
   set({
     art: blankArt(curve, style),
@@ -104,6 +106,56 @@ describe('studio', () => {
     expect(get().art.layers).toHaveLength(0)
     finish()
     expect(get().art.layers[0]!.extent).toBe(1)
+  })
+
+  it('keeps ink when a wheel drag passes a size that closes sooner', () => {
+    editCurve({ repeat: 1 })
+    seal()
+    setProgress(0.84)
+    editTeeth({ wheel: 48 }, 'wheel')
+    expect(live.progress).toBeCloseTo(0.2)
+    editTeeth({ wheel: 40 }, 'wheel')
+    expect(live.progress).toBeCloseTo(0.84)
+  })
+
+  it('gives unfinished ink back after a preset or a new artwork', () => {
+    const p = PRESETS[3]!
+    for (const wipe of [() => loadCurve(p.curve, p.style), newArt]) {
+      setProgress(0.6)
+      wipe()
+      set({ playing: false })
+      expect(live.progress).toBe(0)
+      undo()
+      expect(live.progress).toBe(0.6)
+      expect(get().art.curve).toBe(curve)
+    }
+  })
+
+  it('undoes a colour change without touching the ink, and redoes lifted ink', () => {
+    setProgress(0.4)
+    edit({ style: { ...style, ink: '#26282B' } })
+    setProgress(0.7)
+    undo()
+    expect(live.progress).toBe(0.4)
+    expect(get().art.style.ink).toBe('#26282B')
+    undo()
+    expect(live.progress).toBe(0.4)
+    expect(get().art.style).toBe(style)
+    undo()
+    expect(live.progress).toBe(0)
+    redo()
+    redo()
+    redo()
+    expect(live.progress).toBe(0.7)
+    expect(get().art.style.ink).toBe('#26282B')
+  })
+
+  it('undoes a closed curve to an empty ring', () => {
+    drawOne()
+    undo()
+    expect(live.progress).toBe(0)
+    redo()
+    expect(get().art.layers).toHaveLength(1)
   })
 
   it('can undo a new artwork', () => {
