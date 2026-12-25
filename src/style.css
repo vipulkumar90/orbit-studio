@@ -799,7 +799,8 @@ summary::after {
   align-items: center;
   gap: 6px 10px;
 }
-.seed input {
+.seed input,
+.custom-size input {
   min-width: 0;
   height: 34px;
   padding: 0 10px;
@@ -811,7 +812,8 @@ summary::after {
   border: 1px solid var(--hair);
   border-radius: var(--radius);
 }
-.seed input[aria-invalid='true'] {
+.seed input[aria-invalid='true'],
+.custom-size input[aria-invalid='true'] {
   border-color: var(--brass);
 }
 .seed .help {
@@ -1150,6 +1152,300 @@ select {
   max-width: 420px;
 }
 
+/* Windows: export and collection */
+.window {
+  width: min(1080px, calc(100vw - 48px));
+  height: min(760px, calc(100dvh - 48px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.window[open] {
+  animation: rise 0.25s var(--ease);
+}
+.window::backdrop {
+  background: rgb(20 21 22 / 0.45);
+  animation: fade 0.25s;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+.window-body {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100%;
+}
+.window-body > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 10px 20px;
+  border-bottom: 1px solid var(--hair);
+}
+.window-content {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px;
+}
+.export .window-content {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  padding: 0;
+  overflow: hidden;
+}
+.export .stack {
+  padding: 20px;
+  overflow-y: auto;
+  align-content: start;
+}
+.preview {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: var(--bg);
+}
+.preview img {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  box-shadow: var(--shadow);
+}
+.preview img[data-clear='true'] {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--text) 9%, transparent) 0 25%,
+      transparent 0 50%
+    )
+    0 0 / 20px 20px;
+}
+.shapes-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.shapes-row button {
+  display: grid;
+  grid-template-rows: 26px auto;
+  place-items: center;
+  gap: 4px;
+  padding: 8px 2px 6px;
+  font-size: 12.5px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius);
+}
+.shapes-row i {
+  border: 1.5px solid var(--muted);
+  border-radius: 2px;
+}
+.shapes-row i[data-dashed='true'] {
+  border-style: dashed;
+}
+.shapes-row [aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.shapes-row [aria-pressed='true'] i {
+  border-color: var(--accent);
+}
+.custom-size {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+.custom-size label {
+  display: grid;
+  gap: 4px;
+}
+.custom-size .help {
+  grid-column: 1 / -1;
+}
+.pick-layers {
+  display: grid;
+  gap: 6px;
+}
+.pick-layers > span button {
+  margin-left: 10px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.pick-layers > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(50px, 1fr));
+  gap: 6px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.pick-layers > div button {
+  padding: 3px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius);
+  opacity: 0.4;
+}
+.pick-layers > div [aria-pressed='true'] {
+  opacity: 1;
+  border-color: var(--accent);
+}
+.save {
+  position: sticky;
+  bottom: -20px;
+  display: grid;
+  gap: 8px;
+  margin: 0 -20px -20px;
+  padding: 12px 20px 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--hair);
+}
+.save output {
+  text-align: center;
+  color: var(--muted);
+}
+.save progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.collection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.collection-note p {
+  margin-top: 12px;
+}
+.collection-note button {
+  margin-left: 10px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.projects {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 26px 20px;
+  margin-top: 20px;
+}
+.projects p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.projects [data-on='true'] p {
+  color: var(--accent);
+}
+.project-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--hair);
+  border-radius: 4px;
+}
+.projects [data-on='true'] .project-open {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.project-open img {
+  display: block;
+  width: 100%;
+  transition: scale 0.4s var(--ease);
+}
+.project-name {
+  /* The words, not the field, line up with the picture. */
+  width: calc(100% + 14px);
+  height: 32px;
+  margin: 8px -7px 0;
+  padding: 0 6px;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  text-overflow: ellipsis;
+}
+.project-name::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.project-name:hover,
+.project-name:focus {
+  border-color: var(--hair);
+}
+.project-tools {
+  display: flex;
+  margin: 2px -10px 0;
+}
+@media (hover: hover) {
+  .project-open:hover img {
+    scale: 1.04;
+  }
+}
+@media (max-width: 720px), (max-height: 500px) {
+  .window {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .window-body > header {
+    padding-top: calc(6px + env(safe-area-inset-top));
+  }
+  .preview {
+    padding: 14px;
+  }
+  .projects {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 20px 12px;
+  }
+  .project-tools {
+    justify-content: space-between;
+  }
+  .project-tools .icon-button {
+    min-width: 40px;
+    padding: 0;
+  }
+  .project-name {
+    /* Phones zoom in on smaller text fields. */
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 720px) and (min-height: 501px) {
+  .export .window-content {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(150px, 34%) 1fr;
+  }
+}
+
+@media (max-height: 500px) {
+  .export .window-content {
+    grid-template-columns: 1fr minmax(300px, 340px);
+  }
+  .save {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 8px 20px;
+  }
+  .save .button {
+    flex: 1;
+  }
+}
+
 /* Phone and tablet: the same tools, laid out for thumbs */
 .studio[data-phone='true'] {
   --hit: 44px;
@@ -1295,11 +1591,18 @@ select {
     max-height: 60dvh;
   }
   .grip {
+    position: relative;
     display: grid;
     place-items: center;
     width: 100%;
     height: 24px;
     touch-action: none;
+  }
+  /* Easier to catch than it looks. */
+  .grip::after {
+    content: '';
+    position: absolute;
+    inset: -10px 0;
   }
   .grip::before {
     content: '';
@@ -1372,6 +1675,123 @@ select {
   from {
     translate: 0 40%;
   }
+}
+
+/* A phone on its side: little height, so tools stand left and settings right */
+.studio[data-low='true'] {
+  .top {
+    height: 48px;
+    padding: 0 max(6px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+  }
+  .top h1 + .row {
+    margin-left: 40px;
+  }
+  .tools {
+    left: max(6px, env(safe-area-inset-left));
+    top: calc(50% + 24px);
+    width: 66px;
+    padding: 3px;
+    gap: 0;
+  }
+  .tools .icon-button {
+    height: 46px;
+    gap: 1px;
+  }
+  .zoom {
+    display: none;
+  }
+  .panel {
+    top: 54px;
+    right: max(6px, env(safe-area-inset-right));
+    width: 264px;
+    max-height: calc(100% - 60px);
+    padding: 12px;
+  }
+  .bottom {
+    left: calc(80px + env(safe-area-inset-left));
+    right: calc(278px + env(safe-area-inset-right));
+    bottom: 6px;
+  }
+  .dock {
+    gap: 0;
+    padding: 4px;
+  }
+}
+@media (max-width: 760px) and (max-height: 500px) {
+  /* Reverse and loop are the ones a small screen can do without. */
+  .studio[data-low='true'] .dock .icon-button:is([data-icon='reverse'], [data-icon='loop']) {
+    display: none;
+  }
+}
+
+/* Fingers need more room than a mouse, on tablets too */
+@media (pointer: coarse) {
+  .studio {
+    --hit: 44px;
+  }
+  .segmented span,
+  .switch {
+    min-height: 40px;
+  }
+  input[type='range'] {
+    height: 40px;
+  }
+  .zoom .icon-button {
+    height: 44px;
+  }
+}
+
+.tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px 9px;
+  max-width: 240px;
+  font-size: 13px;
+  color: var(--panel);
+  background: var(--text);
+  border: 0;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.tip:popover-open {
+  animation: fade 0.12s;
+}
+
+/* Settings come in from the edge they belong to, and leave the same way. */
+.panel {
+  animation: side 0.25s var(--ease);
+}
+.panel[data-leaving='true'] {
+  animation: side 0.18s ease-in reverse forwards;
+}
+.studio .sheet[data-leaving='true'] {
+  animation: sheet-out 0.18s ease-in forwards;
+}
+@keyframes side {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes sheet-out {
+  to {
+    opacity: 0;
+    translate: 0 40%;
+  }
+}
+/* Controls that a mode adds to the dock fade in. */
+.dock > * {
+  animation: fade 0.2s;
+}
+/* Switching light and dark fades like the canvas does. */
+body,
+.top,
+.tools,
+.panel,
+.dock,
+.zoom {
+  transition: background-color 0.24s;
 }
 
 @media (min-width: 900px) and (max-width: 1100px) {

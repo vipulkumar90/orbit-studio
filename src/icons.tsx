@@ -40,6 +40,8 @@ const PATHS = {
   unlock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 6.800-1.200',
   back: 'M14.5 5.500 8 12l6.500 6.500',
   next: 'M9.500 5.500 16 12l-6.500 6.500',
+  collection: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  file: 'M6 3.5h8l4 4v13H6zM14 3.5v4h4M12 11v6M9.500 14.500 12 17l2.500-2.500',
   close: 'M6 6l12 12M18 6 6 18',
 }
 export type IconName = keyof typeof PATHS

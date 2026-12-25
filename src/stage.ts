@@ -32,6 +32,7 @@ import {
   editCurve,
   editLayer,
   editTeeth,
+  buzz,
   get,
   isDrawing,
   inkShown,
@@ -57,6 +58,10 @@ const PULSE_MS = 700
 const SETTLE_MS = 140
 /** A full redraw slower than this is too slow to follow a slider. */
 const ROUGH_MS = 60
+/** Colors, paper and modes blend over this long. */
+const BLEND_MS = 240
+/** Frames in a row under 30 a second before the picture gets fewer pixels. */
+const SLOW_FRAMES = 45
 /** How long the preview stays strong after a change. */
 const SHOW_MS = 1300
 
@@ -350,6 +355,31 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     return { rim, spin: at(a), size: at(b) }
   }
 
+  /** The picture before a change of colors, paper or mode. It fades out over the new one. */
+  const old = document.createElement('canvas')
+  let oldAt = -Infinity
+  let lookKey: unknown[] = []
+  function keepOld(s: State) {
+    const { art, mode, theme, gears, ghost } = s
+    const key = [art.style.colors, art.paper, art.clear, mode, theme, gears, ghost]
+    const first = !lookKey.length
+    if (same(key, lookKey)) return
+    lookKey = key
+    if (first || calm.matches) return
+    old.width = canvas.width
+    old.height = canvas.height
+    old.getContext('2d')!.drawImage(canvas, 0, 0)
+    oldAt = performance.now()
+  }
+  function paintOld() {
+    const left = 1 - (performance.now() - oldAt) / BLEND_MS
+    if (left <= 0) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = left
+    ctx.drawImage(old, 0, 0)
+    ctx.globalAlpha = 1
+  }
+
   function paint() {
     const s = get()
     const view = [cam!.x + pan.x, cam!.y + pan.y, scale(), canvas.width, canvas.height]
@@ -391,6 +421,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
 
   let frame = 0
   let last = 0
+  let slow = 0
   const wake = () => {
     if (!frame && width) frame = requestAnimationFrame(tick)
   }
@@ -454,8 +485,18 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     }
     busy = advance(dt, get()) || live.closed !== null || busy
     if (now - live.touched < SHOW_MS + 400) busy = true
+    keepOld(get())
     paint()
-    busy ||= settling
+    paintOld()
+    busy ||= settling || performance.now() - oldAt < BLEND_MS
+    // A device that cannot keep up gets fewer pixels, until the window changes. Exports are not affected.
+    slow = last && now - last > 34 ? slow + 1 : 0
+    if (slow > SLOW_FRAMES && dpr > 1) {
+      slow = 0
+      dpr = Math.max(1, dpr * 0.75)
+      size()
+      paint()
+    }
     last = busy ? now : 0
     if (busy) wake()
   }
@@ -532,7 +573,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       stops.length > 4
         ? stops.reduce((a, b) => (Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a))
         : Math.round(wanted)
-    if (wheel !== curve.wheel) editTeeth({ wheel }, 'wheel')
+    if (wheel === curve.wheel) return
+    editTeeth({ wheel }, 'wheel')
+    if (stops.length > 4) buzz(6)
   }
 
   function bendShape(at: { x: number; y: number }, d: { x: number; y: number; from: Curve }) {
@@ -765,17 +808,22 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     }
   }
 
+  function size() {
+    for (const c of [canvas, base, ghost, ...wet.map((w) => w.canvas)]) {
+      c.width = Math.round(width * dpr)
+      c.height = Math.round(height * dpr)
+    }
+    baseKey = ghostKey = wetKey = []
+    oldAt = -Infinity
+  }
+
   const resize = new ResizeObserver(() => {
     const box = canvas.getBoundingClientRect()
     dpr = Math.min(2, devicePixelRatio || 1)
     width = box.width
     height = box.height
-    for (const c of [canvas, base, ghost, ...wet.map((w) => w.canvas)]) {
-      c.width = Math.round(width * dpr)
-      c.height = Math.round(height * dpr)
-    }
+    size()
     cam = null
-    baseKey = ghostKey = wetKey = []
     // Paint now: resizing blanks the canvas and waiting a frame would flash.
     if (width) tick(performance.now())
   })

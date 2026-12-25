@@ -1,13 +1,16 @@
 import { expect, it } from 'vitest'
 import { PLAIN, pose, trace } from './curve'
 import { HOME } from './model'
-import { inkDistance, toSvg } from './paint'
+import { inkDistance, inkOf, toSvg as svgOf } from './paint'
+import type { Art } from './model'
 import { apply, instances, STARTS } from './pattern'
 import { MATERIALS, type Style } from './model'
 import { runs, walk } from './ink'
 import { PRESETS } from './presets'
 
 const { curve, style } = PRESETS[2]!
+const toSvg = (art: Art, progress: number, paper: string | null) =>
+  svgOf({ layers: inkOf(art, progress), paper, width: 1200, height: 900 })
 const layer = {
   ...HOME,
   id: 'a',
@@ -118,4 +121,12 @@ it('finds and exports every copy of an arranged layer', () => {
   expect(toSvg({ ...art, layers: [{ ...plain, pattern: STARTS.kaleido }] }, 0, null)).toContain(
     'clip-path="url(#cut',
   )
+})
+
+it('gives every layer a group of its own and keeps the shape asked for', () => {
+  const art = { paper: null, clear: false, layers: [layer, { ...layer, id: 'c' }], curve, style }
+  const svg = toSvg(art, 0, null)
+  expect(svg.match(/<g id="layer-\d"/g)).toEqual(['<g id="layer-1"', '<g id="layer-2"'])
+  const [, , w, h] = /viewBox="([^"]+)"/.exec(svg)![1]!.split(' ').map(Number)
+  expect(w! / h!).toBeCloseTo(4 / 3, 2)
 })

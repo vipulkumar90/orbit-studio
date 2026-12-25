@@ -4,7 +4,12 @@ import { spotAt, trackOf } from './track'
 import { capOf, dashOf, passesOf, piecesOf, runs, spreadOf, toned, walk, type Pass } from './ink'
 import { isDark, type Art, type Layer, type Place, type Style } from './model'
 
+/** Workers have no page, and their canvas is a different type with the same drawing calls. */
 type Ctx = CanvasRenderingContext2D
+const newCanvas = () =>
+  typeof document === 'undefined'
+    ? (new OffscreenCanvas(1, 1) as unknown as HTMLCanvasElement)
+    : document.createElement('canvas')
 const TAU = Math.PI * 2
 const DEG = Math.PI / 180
 
@@ -82,7 +87,7 @@ export function strokeCurve(
       continue
     }
     const { width, height } = ctx.canvas
-    spare ??= document.createElement('canvas')
+    spare ??= newCanvas()
     if (spare.width !== width || spare.height !== height) {
       spare.width = width
       spare.height = height
@@ -380,27 +385,20 @@ export function drawGrid(ctx: Ctx, paper: string, px: number) {
 // --- Export ---
 
 /** Visible layers plus the ink drawn so far, and the square that frames them. */
-function framed(art: Art, progress: number) {
+/** Everything on the paper: visible layers, then the ink of a curve that is still being drawn. */
+export function inkOf(art: Art, progress: number): Layer[] {
   const layers = art.layers.filter((l) => l.visible)
   if (progress > 0) {
     layers.push({
-      id: '',
-      x: 0,
-      y: 0,
-      rot: 0,
-      scale: 1,
-      visible: true,
-      pattern: null,
-      curve: art.curve,
-      style: art.style,
-      extent: progress,
+      ...{ id: '', x: 0, y: 0, rot: 0, scale: 1, visible: true, pattern: null },
+      ...{ curve: art.curve, style: art.style, extent: progress },
     })
   }
-  return { layers, ...frame(layers) }
+  return layers
 }
 
-/** The square that holds these layers with some air around them. */
-function frame(layers: Layer[]) {
+/** The part of the paper a picture of this shape shows: the layers in the middle, with some air. */
+function frame(layers: Layer[], width: number, height: number) {
   const at = layers.flatMap((l) =>
     instances(l.pattern).map(({ m, wedge }) => {
       const k = Math.hypot(m[0], m[1])
@@ -414,37 +412,50 @@ function frame(layers: Layer[]) {
   const x1 = Math.max(...at.map((l) => l.x + l.reach))
   const y0 = Math.min(...at.map((l) => l.y - l.reach))
   const y1 = Math.max(...at.map((l) => l.y + l.reach))
-  const size = Math.max(x1 - x0, y1 - y0) * 1.14
-  return { size, left: (x0 + x1 - size) / 2, top: (y0 + y1 - size) / 2 }
+  /** Pixels per paper unit. */
+  const k = Math.min(width / (x1 - x0), height / (y1 - y0)) / 1.14
+  return { k, left: (x0 + x1 - width / k) / 2, top: (y0 + y1 - height / k) / 2 }
 }
 
-export const canExport = (art: Art, inking: boolean) => inking || art.layers.some((l) => l.visible)
+/** A finished picture, with nothing on it but paper and ink. */
+export interface Picture {
+  layers: Layer[]
+  paper: string | null
+  width: number
+  height: number
+}
 
-export function toPng(
-  art: Art,
-  progress: number,
-  paper: string | null,
-  pixels: number,
-): Promise<Blob | null> {
-  const { layers, size, left, top } = framed(art, progress)
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = pixels
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return Promise.resolve(null)
-  if (paper) {
-    ctx.fillStyle = paper
-    ctx.fillRect(0, 0, pixels, pixels)
+/** Paints a picture. `ink` can draw the layers some other way, such as partly. */
+export function paintPicture(
+  ctx: Ctx,
+  p: Picture,
+  ink = () => p.layers.forEach((l) => drawLayer(ctx, l)),
+) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.clearRect(0, 0, p.width, p.height)
+  if (p.paper) {
+    ctx.fillStyle = p.paper
+    ctx.fillRect(0, 0, p.width, p.height)
   }
-  ctx.scale(pixels / size, pixels / size)
-  ctx.translate(-left, -top)
-  layers.forEach((l) => drawLayer(ctx, l))
-  return new Promise((done) => canvas.toBlob(done, 'image/png'))
+  if (!p.layers.length) return
+  const { k, left, top } = frame(p.layers, p.width, p.height)
+  ctx.setTransform(k, 0, 0, k, -left * k, -top * k)
+  ink()
+}
+
+/** Past their size limit canvases stay empty without saying so. This one speaks up. */
+export function checkCanvas(ctx: Ctx, width: number, height: number) {
+  ctx.fillStyle = '#000'
+  ctx.fillRect(width - 1, height - 1, 1, 1)
+  if (ctx.getImageData(width - 1, height - 1, 1, 1).data[3] !== 255) throw new Error('too big')
 }
 
 const n = (v: number) => String(Math.round(v * 100) / 100)
 
-export function toSvg(art: Art, progress: number, paper: string | null): string {
-  const { layers, size, left, top } = framed(art, progress)
+/** The same picture as vectors, with a named group for every layer. */
+export function toSvg({ layers, paper, width, height }: Picture): string {
+  const { k: scale, left, top } = frame(layers, width, height)
+  const [w, h] = [width / scale, height / scale]
   const defs: string[] = []
   const groups = layers.map((l, i) => {
     const { curve, style } = l
@@ -484,25 +495,29 @@ export function toSvg(art: Art, progress: number, paper: string | null): string 
           ` d="${d}"/>`
         )
       })
-      // One copy is written out; the others point to it.
+      // One copy is written out; the others of an arranged layer point to it.
       const id = `line${i}-${k}`
-      defs.push(`<g id="${id}" transform="${spot}">${lines.join('')}</g>`)
-      const copies = places.map(
-        ({ clip, matrix }) => `<g${clip}><use href="#${id}" transform="matrix(${matrix})"/></g>`,
-      )
+      const line = `<g id="${id}" transform="${spot}">${lines.join('')}</g>`
+      if (l.pattern) defs.push(line)
+      const copies = l.pattern
+        ? places.map(
+            ({ clip, matrix }) =>
+              `<g${clip}><use href="#${id}" transform="matrix(${matrix})"/></g>`,
+          )
+        : [line]
       return (
         `<g opacity="${n(pass.alpha * style.alpha)}" stroke-width="${n(pass.width * width)}"` +
         ` stroke-linecap="${capOf(style, pass)}"${dash ? ` stroke-dasharray="${dash}"` : ''}>` +
         `${copies.join('')}</g>`
       )
     })
-    return strokes.join('')
+    return `<g id="layer-${i + 1}">${strokes.join('')}</g>`
   })
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(left)} ${n(top)} ${n(size)} ${n(size)}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${n(left)} ${n(top)} ${n(w)} ${n(h)}">` +
     (defs.length ? `<defs>${defs.join('')}</defs>` : '') +
     (paper
-      ? `<rect x="${n(left)}" y="${n(top)}" width="${n(size)}" height="${n(size)}" fill="${paper}"/>`
+      ? `<rect id="background" x="${n(left)}" y="${n(top)}" width="${n(w)}" height="${n(h)}" fill="${paper}"/>`
       : '') +
     `<g fill="none" stroke-linejoin="round">${groups.join('')}</g></svg>`
   )
@@ -523,26 +538,23 @@ export function drawThumb(canvas: HTMLCanvasElement, curve: Curve, style: Style,
   strokeCurve(ctx, curve, { ...style, width, line: 'solid', material: 'ink' }, extent)
 }
 
-/** A small picture of several layers, framed to fit, in plain ink. */
+/** A small picture of several layers in plain ink, never thinner than the eye can follow. */
 export function drawPiece(canvas: HTMLCanvasElement, layers: Layer[], paper: string | null) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const { width, height } = canvas
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
-  ctx.clearRect(0, 0, width, height)
-  if (paper) {
-    ctx.fillStyle = paper
-    ctx.fillRect(0, 0, width, height)
-  }
-  if (!layers.length) return
-  const { size, left, top } = frame(layers)
-  const k = Math.min(width, height) / size
-  ctx.setTransform(k, 0, 0, k, width / 2 - (left + size / 2) * k, height / 2 - (top + size / 2) * k)
-  for (const l of layers) {
-    const shrunk = l.scale * (l.pattern?.fit ?? 1)
-    const pen = { ...l.style, width: Math.max(l.style.width, 0.7 / k / shrunk) }
-    drawLayer(ctx, { ...l, style: { ...pen, line: 'solid', material: 'ink' } })
-  }
+  paintPicture(ctx, { layers: thicken(layers, width, height, true), paper, width, height })
+}
+
+/** Layers for a small picture: thin lines are drawn at least most of a pixel wide. */
+export function thicken(layers: Layer[], width: number, height: number, plain = false): Layer[] {
+  if (!layers.length) return layers
+  const { k } = frame(layers, width, height)
+  return layers.map((l) => {
+    const least = 0.7 / k / l.scale / (l.pattern?.fit ?? 1)
+    const style = { ...l.style, width: Math.max(l.style.width, least) }
+    return { ...l, style: plain ? { ...style, line: 'solid', material: 'ink' } : style }
+  })
 }
 
 const SAMPLE: Curve = { ...PLAIN, ring: 60, wheel: 24, pen: 0.8 }

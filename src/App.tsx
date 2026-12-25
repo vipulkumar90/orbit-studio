@@ -5,16 +5,17 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointer,
 } from 'react'
-import { fill, IconButton, Menu, Segmented, Switch } from './controls'
+import { fill, IconButton, Menu, Segmented, Switch, Tips, useLeaving } from './controls'
 import { useText } from './i18n'
 import { Icon } from './icons'
-import { canExport, toPng, toSvg } from './paint'
+import { Collection, sourceOf } from './Collection'
+import { projectName } from './projects'
+import { ExportDialog, type Source } from './ExportDialog'
 import { PARAMS, showParam, type Param } from './params'
 import { Panel } from './Panel'
-import { createStage, paperOf, type Stage } from './stage'
+import { createStage, type Stage } from './stage'
 import {
   editLayer,
-  edit,
   finish,
   get,
   isDrawing,
@@ -37,6 +38,8 @@ import {
   undo,
   useStore,
   type Tool,
+  canBuzz,
+  setHaptics,
 } from './store'
 
 const TOOLS: Tool[] = ['select', 'draw', 'transform', 'layers', 'presets']
@@ -49,13 +52,15 @@ const KEYS: Record<string, Tool> = {
 }
 
 const wide = matchMedia('(min-width: 900px)')
-const useWide = () =>
+/** A phone on its side: tools and settings go left and right of the art, as on a desktop. */
+const low = matchMedia('(min-width: 560px) and (max-height: 500px)')
+const useMedia = (query: MediaQueryList) =>
   useSyncExternalStore(
     (fn) => {
-      wide.addEventListener('change', fn)
-      return () => wide.removeEventListener('change', fn)
+      query.addEventListener('change', fn)
+      return () => query.removeEventListener('change', fn)
     },
-    () => wide.matches,
+    () => query.matches,
   )
 
 const Logo = () => (
@@ -69,74 +74,6 @@ const Logo = () => (
 function toggleFullscreen() {
   if (document.fullscreenElement) void document.exitFullscreen()
   else document.documentElement.requestFullscreen().catch(() => {})
-}
-
-function download(blob: Blob, ext: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `orbit-studio-${new Date().toLocaleDateString('sv')}.${ext}`
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
-}
-
-function ExportMenu({ phone }: { phone: boolean }) {
-  const t = useText()
-  const [size, setSize] = useState(2048)
-  const clear = useStore((s) => s.art.clear)
-  const [failed, setFailed] = useState(false)
-  const ready = useStore((s) => canExport(s.art, s.inking && s.mode !== 'gesture'))
-  const paper = () => (clear ? null : paperOf(get()))
-  return (
-    <Menu icon="export" label={t.export} text={!phone} className="primary">
-      {(close) => (
-        <>
-          <h3>{t.pixels}</h3>
-          <Segmented
-            label={t.pixels}
-            value={size}
-            onChange={setSize}
-            options={[1024, 2048, 4096].map((value) => ({ value, label: String(value) }))}
-          />
-          <Switch label={t.transparent} checked={clear} onChange={(v) => edit({ clear: v })} />
-          <button
-            type="button"
-            className="button strong"
-            disabled={!ready}
-            onClick={async () => {
-              const blob = await toPng(get().art, inkShown(), paper(), size).catch(() => null)
-              setFailed(!blob)
-              if (!blob) return
-              download(blob, 'png')
-              close()
-            }}
-          >
-            {t.png}
-          </button>
-          <button
-            type="button"
-            className="button"
-            disabled={!ready}
-            onClick={() => {
-              download(
-                new Blob([toSvg(get().art, inkShown(), paper())], { type: 'image/svg+xml' }),
-                'svg',
-              )
-              close()
-            }}
-          >
-            {t.svg}
-          </button>
-          {!ready && <p className="empty">{t.exportEmpty}</p>}
-          {failed && (
-            <p className="empty" role="alert">
-              {t.exportFailed}
-            </p>
-          )}
-        </>
-      )}
-    </Menu>
-  )
 }
 
 function ModeSwitch() {
@@ -158,7 +95,7 @@ function ModeSwitch() {
 
 function ViewMenu({ phone, onFit }: { phone: boolean; onFit: () => void }) {
   const t = useText()
-  const { gears, ghost, grid, theme, lang } = useStore((s) => s)
+  const { gears, ghost, grid, theme, lang, haptics } = useStore((s) => s)
   return (
     <Menu icon="view" label={t.view}>
       {(close) => (
@@ -205,6 +142,7 @@ function ViewMenu({ phone, onFit }: { phone: boolean; onFit: () => void }) {
           <Switch label={t.gears} checked={gears} onChange={(v) => set({ gears: v })} />
           <Switch label={t.ghost} checked={ghost} onChange={(v) => set({ ghost: v })} />
           <Switch label={t.grid} checked={grid} onChange={(v) => set({ grid: v })} />
+          {canBuzz && <Switch label={t.haptics} checked={haptics} onChange={setHaptics} />}
           <Switch
             label={t.dark}
             checked={theme === 'dark'}
@@ -225,30 +163,57 @@ function ViewMenu({ phone, onFit }: { phone: boolean; onFit: () => void }) {
   )
 }
 
-function TopBar({ phone, onFit }: { phone: boolean; onFit: () => void }) {
+function TopBar({ phone, low, onFit }: { phone: boolean; low: boolean; onFit: () => void }) {
   const t = useText()
+  const [open, setOpen] = useState<'collection' | Source | null>(null)
+  const empty = useStore(
+    (s) => !s.art.layers.some((l) => l.visible) && !(s.inking && s.mode !== 'gesture'),
+  )
+  const show = (what: 'collection' | Source) => {
+    set({ playing: false, draft: null })
+    setOpen(what)
+  }
   const canUndo = useStore((s) => s.past.length > 0 || (s.inking && s.mode !== 'gesture'))
   const canRedo = useStore((s) => s.future.length > 0)
   return (
     <header className="top">
       <h1>
         <Logo />
-        <span className={phone ? 'sr-only' : ''}>Orbit Studio</span>
+        <span className={phone || low ? 'sr-only' : ''}>Orbit Studio</span>
       </h1>
       <div className="row">
+        <IconButton icon="collection" label={t.collection} onClick={() => show('collection')} />
         {!phone && <IconButton icon="new" label={t.new} onClick={newArt} />}
         <IconButton icon="undo" label={t.undo} disabled={!canUndo} onClick={undo} />
         <IconButton icon="redo" label={t.redo} disabled={!canRedo} onClick={redo} />
       </div>
       {!phone && <ModeSwitch />}
       <div className="row end">
-        <ViewMenu phone={phone} onFit={onFit} />
-        {!phone && <IconButton icon="focus" label={t.focus} onClick={() => setFocus(true)} />}
-        {!phone && document.fullscreenEnabled && (
+        <ViewMenu phone={phone || low} onFit={onFit} />
+        {!phone && !low && (
+          <IconButton icon="focus" label={t.focus} onClick={() => setFocus(true)} />
+        )}
+        {!phone && !low && document.fullscreenEnabled && (
           <IconButton icon="fullscreen" label={t.fullscreen} onClick={toggleFullscreen} />
         )}
-        <ExportMenu phone={phone} />
+        <IconButton
+          icon="export"
+          text={!phone && !low}
+          label={t.export}
+          className="primary"
+          disabled={empty}
+          onClick={async () => {
+            const { art, project } = get()
+            const progress = inkShown()
+            const name = await projectName(project)
+            show(sourceOf({ art, progress, name }))
+          }}
+        />
       </div>
+      {open === 'collection' && <Collection onClose={() => setOpen(null)} />}
+      {open && open !== 'collection' && (
+        <ExportDialog source={open} onClose={() => setOpen(null)} />
+      )}
     </header>
   )
 }
@@ -319,7 +284,7 @@ function DragMap({ axis }: { axis: 'dragX' | 'dragY' }) {
   const value = useStore((s) => s[axis])
   const curve = useStore((s) => s.art.curve)
   return (
-    <label className="drag-map" title={t[axis]}>
+    <label className="drag-map" data-tip={t[axis]}>
       <Icon name={axis === 'dragX' ? 'sideways' : 'upright'} />
       <select
         aria-label={t[axis]}
@@ -429,7 +394,7 @@ function Dock({ phone, slim }: { phone: boolean; slim: boolean }) {
         )}
         <ProgressBar />
         {!phone && auto && (
-          <label className="speed" title={t.speed}>
+          <label className="speed" data-tip={t.speed}>
             <input
               type="range"
               min={0.25}
@@ -479,7 +444,7 @@ function FocusDock() {
   )
 }
 
-function Sheet() {
+function Sheet({ leaving }: { leaving: boolean }) {
   const t = useText()
   const [tall, setTall] = useState(false)
   const from = useRef<{ y: number; moved: boolean } | null>(null)
@@ -497,7 +462,7 @@ function Sheet() {
     } else if (by < -30) setTall(true)
   }
   return (
-    <section className="sheet" data-tall={tall} ref={ref}>
+    <section className="sheet" data-leaving={leaving} inert={leaving} data-tall={tall} ref={ref}>
       <button
         type="button"
         className="grip"
@@ -555,8 +520,10 @@ function Notice() {
 
 export function App() {
   const t = useText()
-  const phone = !useWide()
+  const lying = useMedia(low)
+  const phone = !useMedia(wide) && !lying
   const panel = useStore((s) => s.panel)
+  const side = useLeaving(panel)
   const lang = useStore((s) => s.lang)
   const canvas = useRef<HTMLCanvasElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
@@ -575,6 +542,11 @@ export function App() {
       stage.current?.setInsets({ top: 12, left: 12, right: 12, bottom: 76 })
       return
     }
+    if (lying) {
+      const sides = { left: 80, right: panel ? 278 : 8 }
+      stage.current?.setInsets({ top: 54, ...sides, bottom: 66 })
+      return
+    }
     if (!phone) {
       stage.current?.setInsets({ top: 60, left: 92, right: panel ? 312 : 16, bottom: 84 })
       return
@@ -585,10 +557,11 @@ export function App() {
     )
     watch.observe(el)
     return () => watch.disconnect()
-  }, [phone, panel, focus])
+  }, [phone, lying, panel, focus])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return
       const el = e.target as HTMLElement
       const key = e.key.toLowerCase()
       if (e.ctrlKey || e.metaKey) {
@@ -635,7 +608,8 @@ export function App() {
 
   const fit = () => stage.current?.fit()
   return (
-    <div className="studio" lang={lang} data-phone={phone}>
+    <div className="studio" lang={lang} data-phone={phone} data-low={lying}>
+      <Tips />
       <canvas
         ref={canvas}
         className="canvas"
@@ -644,27 +618,27 @@ export function App() {
         role="application"
         aria-label={drawing ? t.canvas : t.canvasSelect}
       />
-      {!focus && <TopBar phone={phone} onFit={fit} />}
+      {!focus && <TopBar phone={phone} low={lying} onFit={fit} />}
       {focus ? (
         <FocusDock />
       ) : phone ? (
         <div className="bottom" ref={bottom}>
           <Notice />
           <Dock phone slim={panel} />
-          {panel && <Sheet />}
+          {side.shown && <Sheet leaving={side.leaving} />}
           <Tools phone />
         </div>
       ) : (
         <>
           <Tools phone={false} />
-          {panel && (
-            <aside className="panel">
+          {side.shown && (
+            <aside className="panel" data-leaving={side.leaving} inert={side.leaving}>
               <Panel />
             </aside>
           )}
           <div className="bottom">
             <Notice />
-            <Dock phone={false} slim={false} />
+            <Dock phone={lying} slim={lying} />
           </div>
           <div className="zoom">
             <IconButton icon="minus" label={t.zoomOut} onClick={() => stage.current?.zoomBy(0.8)} />

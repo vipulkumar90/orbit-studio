@@ -8,11 +8,14 @@ import {
   MAX_LAYERS,
   PAPER,
   parseArt,
+  readArt,
   type Art,
   type Layer,
   type Style,
 } from './model'
-import { drawPiece } from './paint'
+import { drawPiece, inkOf, thicken } from './paint'
+import { patchProject, type Project } from './projects'
+import { render } from './render'
 import type { Pattern } from './pattern'
 import type { Param } from './params'
 import { parseOwn, type Palette } from './palettes'
@@ -30,6 +33,8 @@ export interface Moment {
   pending: boolean
   /** Its place in the history. */
   at: string | null
+  /** The artwork in the collection it belongs to. */
+  project: string
 }
 
 /** Six relatives of one design, and what they were made from. */
@@ -59,6 +64,10 @@ export interface State {
   /** Earlier states of the artwork, and the one being worked on. */
   history: Node[]
   at: string | null
+  /** This artwork's entry in the collection. Every new artwork gets its own. */
+  project: string
+  /** The collection could not be written to. */
+  unsaved: boolean
   /** How the current curve gets drawn. */
   mode: Mode
   playing: boolean
@@ -66,6 +75,8 @@ export interface State {
   loop: boolean
   /** Pull pen and wheel to neat positions. */
   snap: boolean
+  /** Short vibrations on phones that have them. */
+  haptics: boolean
   /** Settings that sideways and up-down drags change in gesture mode. */
   dragX: Param | null
   dragY: Param | null
@@ -93,8 +104,10 @@ export interface State {
   grid: boolean
   lang: Lang
   theme: Theme
-  notice: 'cleared' | 'full' | null
+  notice: 'cleared' | 'full' | 'storageFailed' | null
 }
+
+export const newId = () => Math.random().toString(36).slice(2, 10)
 
 const KEY = 'orbit-studio-art'
 const OWN_KEY = 'orbit-studio-palettes'
@@ -151,11 +164,11 @@ function relink(art: Art): Art | null {
 }
 const resting = saved && !saved.pending && !saved.progress ? relink(saved.art) : null
 const art = resting ?? saved?.art ?? null
-const at = (() => {
+const { at, project } = (() => {
   try {
-    return (JSON.parse(store.read(KEY) ?? 'null') as { at?: unknown } | null)?.at ?? null
+    return (JSON.parse(store.read(KEY) ?? 'null') ?? {}) as { at?: unknown; project?: unknown }
   } catch {
-    return null
+    return {}
   }
 })()
 const content = (a: Art) => JSON.stringify([a.layers, a.paper, a.clear])
@@ -182,11 +195,14 @@ let state: State = {
   held: [],
   history,
   at: history.find((n) => n.id === at)?.id ?? null,
+  project: typeof project === 'string' ? project : newId(),
+  unsaved: false,
   mode: !saved && !calm ? 'auto' : 'hand',
   playing: !saved && !calm,
   reverse: false,
   loop: false,
   snap: true,
+  haptics: store.read('orbit-studio-haptics') !== 'off',
   dragX: 'twist',
   dragY: 'pen',
   inking: false,
@@ -275,6 +291,7 @@ const now = (): Moment => ({
   progress: live.progress,
   pending: state.pending,
   at: state.at,
+  project: state.project,
 })
 
 /** Changes the artwork. Calls that share a `key` before the next `seal` become one undo step. */
@@ -289,6 +306,7 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
       progress: live.progress,
       pending: state.pending,
       at: state.at,
+      project: state.project,
       mark,
     }
   mark = live.progress
@@ -374,6 +392,34 @@ export function revisit(id: string) {
   mark = 0
 }
 
+/** Opens an artwork from the collection. The one on the table stays there, and undo returns to it. */
+export function openProject(p: Pick<Project, 'id' | 'art' | 'progress' | 'pending'>): boolean {
+  const read = readArt({ ...p.art, progress: p.progress, pending: p.pending })
+  if (!read) return false
+  note()
+  seal()
+  stopMotion()
+  const linked = read.pending || read.progress ? null : relink(read.art)
+  const art = linked ?? read.art
+  const known = state.history.find((n) => content(n.art) === content(art))
+  edit(art, null, {
+    project: p.id,
+    at: known?.id ?? null,
+    history: state.history.map((n) => (n === known ? { ...n, art } : n)),
+    pending: !linked,
+    playing: false,
+    selected: null,
+    hint: false,
+    tool: 'draw',
+    mode: 'hand',
+  })
+  revisited = known?.id ?? null
+  setProgress(read.progress)
+  mark = live.progress
+  note()
+  return true
+}
+
 function stopMotion() {
   live.spin = 0
   live.hold = 0
@@ -390,15 +436,22 @@ function travel(from: 'past' | 'future') {
   let rest = state[from].slice(0, -1)
   if (from === 'past' && (inked || (!step && inkShown() > 0))) {
     // Take back only the ink drawn since the last step, and leave the list alone.
-    step = { art: state.art, progress: inked ? mark : 0, pending: true, at: state.at }
+    step = {
+      art: state.art,
+      progress: inked ? mark : 0,
+      pending: true,
+      at: state.at,
+      project: state.project,
+    }
     rest = state.past
   }
   if (!step) return
-  const { art, progress, pending, at } = step
+  const { art, progress, pending, at, project } = step
   clearTimeout(noting)
   set({
     art,
     at,
+    project,
     draft: null,
     [from]: rest,
     [to]: [...state[to], now()],
@@ -413,12 +466,22 @@ function travel(from: 'past' | 'future') {
 export const undo = () => travel('past')
 export const redo = () => travel('future')
 
-export const newId = () => Math.random().toString(36).slice(2, 10)
-
 const canAdd = () => {
   if (state.art.layers.length < MAX_LAYERS) return true
   set({ notice: 'full', playing: false })
   return false
+}
+
+/** Phones only: a touch pointer and a motor. */
+export const canBuzz = 'vibrate' in navigator && matchMedia('(pointer: coarse)').matches
+export function buzz(pattern: number | number[]) {
+  // Browsers refuse, with a warning, until the page has been touched.
+  if (canBuzz && state.haptics && navigator.userActivation?.hasBeenActive)
+    navigator.vibrate(pattern)
+}
+export function setHaptics(haptics: boolean) {
+  set({ haptics })
+  store.write('orbit-studio-haptics', haptics ? 'on' : 'off')
 }
 
 /** Turns the ink drawn so far into a layer. */
@@ -442,6 +505,7 @@ export function keepInk() {
   if (layer.extent === 1) live.progress = 0
   // The paper now belongs to the artwork, so a theme switch cannot hide its ink.
   edit({ layers: [...art.layers, layer], paper: art.paper ?? PAPER[theme] })
+  if (layer.extent === 1) buzz([10, 50, 18])
   if (layer.extent === 1) live.closed = { layer, at: performance.now() }
   setProgress(0)
   mark = 0
@@ -460,7 +524,7 @@ export function newArt() {
   note()
   seal()
   stopMotion()
-  edit({ layers: [], paper: null }, null, { at: null })
+  edit({ layers: [], paper: null, clear: false }, null, { at: null, project: newId() })
   setProgress(0)
   mark = 0
   set({ playing: false, pending: true, selected: null, notice: 'cleared', tool: 'draw' })
@@ -712,6 +776,40 @@ export function setLang(lang: Lang) {
 
 // --- Autosave ---
 
+/** Side of the pictures in the collection. */
+const THUMB = 480
+
+/** Puts the current artwork into the collection without waiting for the timer. */
+export let shelveNow = () => Promise.resolve()
+
+type Shelved = Pick<Project, 'id' | 'art' | 'progress' | 'pending'>
+/** Artworks that are not in the collection yet. A failed one stays here and is tried again. */
+const waiting = new Map<string, Shelved>()
+
+async function putAway() {
+  for (const [id, p] of waiting) {
+    const { art, progress, pending } = p
+    // Nothing is worth a place until something is drawn. One that has a place can become empty.
+    const make = art.layers.length > 0 || progress > 0
+    try {
+      await patchProject(id, { art, progress, pending, updated: Date.now() }, make)
+      if (waiting.get(id) === p) waiting.delete(id)
+      if (state.unsaved) set({ unsaved: false })
+      await patchProject(id, { thumb: await thumbOf(art, progress) })
+    } catch {
+      if (!state.unsaved) set({ unsaved: true, notice: 'storageFailed' })
+      return
+    }
+  }
+}
+
+export const thumbOf = (art: Art, progress: number) =>
+  render({
+    layers: thicken(inkOf(art, progress), THUMB, THUMB),
+    paper: art.clear ? null : (art.paper ?? PAPER[state.theme]),
+    ...{ width: THUMB, height: THUMB, type: 'image/png' },
+  })
+
 if (typeof window !== 'undefined') {
   const opening = state.art
   let last = ''
@@ -722,9 +820,29 @@ if (typeof window !== 'undefined') {
     historyTimer = 0
     store.write(HISTORY_KEY, JSON.stringify(state.history))
   }
+  // The collection is written a little later than the artwork itself, as it also needs a picture.
+  let projectTimer = 0
+  let shelved = ''
+  const jsonOf = (p: Shelved) => JSON.stringify([p.id, p.art, p.progress, p.pending])
+  const shelve = (s: State = state) => {
+    clearTimeout(projectTimer)
+    projectTimer = 0
+    // The opening demo is not the user's work.
+    if (!s.art.layers.length && s.hint) return Promise.resolve()
+    const p: Shelved = {
+      ...{ id: s.project, art: s.art, pending: s.pending },
+      progress: s.mode === 'gesture' ? 0 : live.progress,
+    }
+    const json = jsonOf(p)
+    if (json !== shelved) waiting.set(p.id, p)
+    shelved = json
+    return putAway()
+  }
+  shelveNow = () => shelve()
   const saveAll = () => {
     note()
     save()
+    void shelve()
     if (historyTimer) saveHistory()
   }
   const save = () => {
@@ -735,6 +853,7 @@ if (typeof window !== 'undefined') {
       progress: live.progress,
       pending: state.pending,
       at: state.at,
+      project: state.project,
     })
     if (json === last) return
     last = json
@@ -748,6 +867,8 @@ if (typeof window !== 'undefined') {
   if (!state.at) note()
   let savedArt = state.art
   let savedAt = state.at
+  let shown = state
+  if (state.art.layers.length) projectTimer = window.setTimeout(() => void shelve(), 1000)
   let savedHistory = history
   subscribe(() => {
     if (state.history !== savedHistory) {
@@ -755,11 +876,31 @@ if (typeof window !== 'undefined') {
       clearTimeout(historyTimer)
       historyTimer = window.setTimeout(saveHistory, 600)
     }
+    const before = shown
+    shown = state
+    // Another artwork is taking the table, so this one is put away first.
+    if (state.project !== before.project) void shelve(before)
     if (state.art === savedArt && state.at === savedAt) return
     savedArt = state.art
     savedAt = state.at
     clearTimeout(timer)
     timer = window.setTimeout(save, 400)
+    clearTimeout(projectTimer)
+    projectTimer = window.setTimeout(() => void shelve(), 1500)
+  })
+  // The same artwork open in two tabs would overwrite itself, so this tab goes on with a copy.
+  addEventListener('storage', (e) => {
+    const old = state.project
+    if (e.key !== KEY || !e.newValue?.includes(`"project":"${old}"`)) return
+    const project = newId()
+    const swap = (list: Moment[]) => list.map((m) => (m.project === old ? { ...m, project } : m))
+    shown = { ...shown, project }
+    set({ project, past: swap(state.past), future: swap(state.future) })
+    // The copy only gets its own place once something changes in it.
+    const progress = state.mode === 'gesture' ? 0 : live.progress
+    shelved = jsonOf({ id: project, art: state.art, progress, pending: state.pending })
+    clearTimeout(projectTimer)
+    projectTimer = 0
   })
   // Phones often drop a hidden tab without a pagehide.
   document.addEventListener('visibilitychange', () => document.hidden && saveAll())

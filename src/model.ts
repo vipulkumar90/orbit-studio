@@ -242,7 +242,8 @@ function isLayer(v: unknown): v is Layer {
     isRaw(v) &&
     typeof v.id === 'string' &&
     typeof v.visible === 'boolean' &&
-    [v.x, v.y, v.rot].every(Number.isFinite) &&
+    // Far beyond anything a hand can drag to, but safe to calculate with.
+    [v.x, v.y, v.rot].every((n) => within(n, [-1e6, 1e6])) &&
     within(v.scale, LIMITS.scale) &&
     within(v.extent, [0, 1]) &&
     (v.pattern === null || isPattern(v.pattern)) &&
