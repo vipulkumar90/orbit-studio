@@ -213,14 +213,16 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     ctx.drawImage(base, 0, 0)
     if (live.replay !== null) return paintReplay(s)
     const drawing = isDrawing(s)
-    if (drawing && s.pending && (s.ghost || s.mode === 'gesture')) paintGhost(s, view)
+    // Focus mode clears the toy away once nothing is being drawn.
+    const resting = s.focus && !s.playing && live.progress === 0 && !drag && s.mode !== 'gesture'
+    if (drawing && !resting && s.pending && (s.ghost || s.mode === 'gesture')) paintGhost(s, view)
     if (inkShown() > 0) {
       paintWet(s, view)
       ctx.drawImage(wet, 0, 0)
     }
     if (live.closed) paintPulse()
     aim(ctx)
-    if (s.gears && drawing && s.mode !== 'gesture' && !(s.bare && s.playing)) {
+    if (s.gears && drawing && !resting && s.mode !== 'gesture' && !(s.bare && s.playing)) {
       const { curve, style } = s.art
       const grip = drag?.kind === 'wheel' || drag?.kind === 'pen' || drag?.kind === 'size' ? drag.kind : hover
       const handles = s.mode === 'hand' && drag?.kind !== 'wheel' && !live.spin

@@ -185,6 +185,8 @@ label:has(input.sr-only:focus-visible) {
   height: var(--hit);
   padding: 0 8px;
   border-radius: var(--radius);
+  white-space: nowrap;
+  flex: none;
   transition:
     background 0.15s,
     color 0.15s,
@@ -220,7 +222,7 @@ label:has(input.sr-only:focus-visible) {
 }
 .menu-body {
   position: absolute;
-  top: calc(100% + 8px);
+  top: 46px;
   right: 0;
   width: 256px;
   max-height: calc(100dvh - 76px);
@@ -274,6 +276,7 @@ label:has(input.sr-only:focus-visible) {
 }
 .stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .group {
@@ -513,7 +516,7 @@ input[type='range']:active::-webkit-slider-thumb {
 
 .presets {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px 4px;
 }
 .presets button {
@@ -530,7 +533,9 @@ input[type='range']:active::-webkit-slider-thumb {
 .thumb {
   display: block;
   width: 100%;
+  height: auto;
   aspect-ratio: 1;
+  object-fit: contain;
   transition: rotate 0.5s var(--ease);
 }
 @media (hover: hover) {
@@ -569,6 +574,8 @@ input[type='range']:active::-webkit-slider-thumb {
 }
 .layer-pick .thumb {
   width: 44px;
+  height: 44px;
+  flex: none;
 }
 .layer-tools {
   grid-column: 1 / -1;
@@ -733,12 +740,13 @@ select {
     gap: 0;
     justify-items: stretch;
   }
+  /* No height, so a message floats above the dock without pushing the art around. */
   .notice {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    inset-inline: 12px;
+    height: 0;
+    padding: 0 12px;
     display: grid;
     justify-items: center;
+    align-content: end;
   }
   .dock {
     width: 100%;
@@ -775,16 +783,33 @@ select {
   .dock .progress {
     order: -1;
     flex: 0 0 calc(100% - 16px);
+    height: 32px;
   }
   .focus-dock .dock .progress {
     order: 0;
     flex: 1;
   }
-  .gesture {
+  .dock.gesture {
     flex-wrap: nowrap;
+    gap: 8px;
+    width: calc(100% - 24px);
+    margin-bottom: 8px;
+    padding: 6px;
+    background: var(--panel);
+    border: 1px solid var(--hair);
   }
   .gesture .drag-map > .icon {
     display: none;
+  }
+  .gesture .drag-map {
+    gap: 5px;
+    font-size: 13px;
+  }
+  .gesture select {
+    padding: 0 2px;
+  }
+  .gesture output {
+    width: 34px;
   }
   .dock .icon-button.primary {
     background: var(--accent);
@@ -877,7 +902,7 @@ select {
     gap: 8px;
   }
   .presets {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 @keyframes sheet {
