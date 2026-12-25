@@ -785,9 +785,12 @@ export let shelveNow = () => Promise.resolve()
 type Shelved = Pick<Project, 'id' | 'art' | 'progress' | 'pending'>
 /** Artworks that are not in the collection yet. A failed one stays here and is tried again. */
 const waiting = new Map<string, Shelved>()
+/** The newest version of each, as pictures can be finished out of order. */
+const newest = new Map<string, Shelved>()
 
 async function putAway() {
   for (const [id, p] of waiting) {
+    newest.set(id, p)
     const { art, progress, pending } = p
     // Nothing is worth a place until something is drawn. One that has a place can become empty.
     const make = art.layers.length > 0 || progress > 0
@@ -795,7 +798,8 @@ async function putAway() {
       await patchProject(id, { art, progress, pending, updated: Date.now() }, make)
       if (waiting.get(id) === p) waiting.delete(id)
       if (state.unsaved) set({ unsaved: false })
-      await patchProject(id, { thumb: await thumbOf(art, progress) })
+      const thumb = await thumbOf(art, progress)
+      if (newest.get(id) === p) await patchProject(id, { thumb })
     } catch {
       if (!state.unsaved) set({ unsaved: true, notice: 'storageFailed' })
       return
@@ -896,11 +900,11 @@ if (typeof window !== 'undefined') {
     const swap = (list: Moment[]) => list.map((m) => (m.project === old ? { ...m, project } : m))
     shown = { ...shown, project }
     set({ project, past: swap(state.past), future: swap(state.future) })
-    // The copy only gets its own place once something changes in it.
+    // Changes that are on their way to the collection still get there, now as part of the copy.
+    if (projectTimer) return
+    // An unchanged copy only gets its own place once something changes in it.
     const progress = state.mode === 'gesture' ? 0 : live.progress
     shelved = jsonOf({ id: project, art: state.art, progress, pending: state.pending })
-    clearTimeout(projectTimer)
-    projectTimer = 0
   })
   // Phones often drop a hidden tab without a pagehide.
   document.addEventListener('visibilitychange', () => document.hidden && saveAll())
