@@ -1,0 +1,10 @@
+node_modules
+dist
+*.tsbuildinfo
+.env*
+.dev.vars
+.wrangler
+plan.md
+changes.md
+test-report.md
+shots/
