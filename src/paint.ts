@@ -74,8 +74,14 @@ export function inkDistance(l: Layer, x: number, y: number): number {
   let best = Infinity
   copies.forEach((pts, copy) => {
     const last = Math.floor(Math.min(1, l.extent * l.curve.repeat - copy) * steps)
-    for (let i = 0; i <= last; i++) {
-      best = Math.min(best, Math.hypot(pts[i * 2]! - px, pts[i * 2 + 1]! - py))
+    for (let i = 0; i < last; i++) {
+      const ax = pts[i * 2]!
+      const ay = pts[i * 2 + 1]!
+      const bx = pts[i * 2 + 2]! - ax
+      const by = pts[i * 2 + 3]! - ay
+      const t = ((px - ax) * bx + (py - ay) * by) / (bx * bx + by * by || 1)
+      const near = Math.min(1, Math.max(0, t))
+      best = Math.min(best, Math.hypot(ax + bx * near - px, ay + by * near - py))
     }
   })
   return Math.max(0, best * l.scale - (l.style.width * l.scale) / 2)
@@ -84,7 +90,14 @@ export function inkDistance(l: Layer, x: number, y: number): number {
 // --- Gears ---
 
 /** Traces a toothed circle. `lift` is +1 where a tooth sits at angle 0 and -1 where a gap does. */
-function teeth(ctx: Ctx, radius: number, count: number, height: number, lift: 1 | -1, reverse = false) {
+function teeth(
+  ctx: Ctx,
+  radius: number,
+  count: number,
+  height: number,
+  lift: 1 | -1,
+  reverse = false,
+) {
   const steps = count * 6
   for (let n = 0; n <= steps; n++) {
     const i = reverse ? steps - n : n
@@ -114,8 +127,14 @@ export type Grip = 'wheel' | 'pen' | 'size'
  * `held` is the part under the pointer; `handles` shows what can be pulled.
  */
 export function drawGears(
-  ctx: Ctx, curve: Curve, p: Pose, paper: string, ink: string, px: number,
-  held: Grip | null, handles: boolean,
+  ctx: Ctx,
+  curve: Curve,
+  p: Pose,
+  paper: string,
+  ink: string,
+  px: number,
+  held: Grip | null,
+  handles: boolean,
 ) {
   const { R, r } = radii(curve)
   const dark = isDark(paper)
@@ -250,8 +269,15 @@ function framed(art: Art, progress: number) {
   const layers = art.layers.filter((l) => l.visible)
   if (progress > 0) {
     layers.push({
-      id: '', x: 0, y: 0, rot: 0, scale: 1, visible: true,
-      curve: art.curve, style: art.style, extent: progress,
+      id: '',
+      x: 0,
+      y: 0,
+      rot: 0,
+      scale: 1,
+      visible: true,
+      curve: art.curve,
+      style: art.style,
+      extent: progress,
     })
   }
   const at = layers.map((l) => ({ ...l, reach: layerReach(l) }))
@@ -265,7 +291,12 @@ function framed(art: Art, progress: number) {
 
 export const canExport = (art: Art, inking: boolean) => inking || art.layers.some((l) => l.visible)
 
-export function toPng(art: Art, progress: number, paper: string | null, pixels: number): Promise<Blob | null> {
+export function toPng(
+  art: Art,
+  progress: number,
+  paper: string | null,
+  pixels: number,
+): Promise<Blob | null> {
   const { layers, size, left, top } = framed(art, progress)
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = pixels
@@ -303,7 +334,8 @@ export function toSvg(art: Art, progress: number, paper: string | null): string 
         const b = Math.min(1, l.extent * l.curve.repeat - copy)
         if (b <= 0) return ''
         const seg: string[] = []
-        for (let k = 0; k <= Math.floor(b * steps); k++) seg.push(`${n(pts[k * 2]!)} ${n(pts[k * 2 + 1]!)}`)
+        for (let k = 0; k <= Math.floor(b * steps); k++)
+          seg.push(`${n(pts[k * 2]!)} ${n(pts[k * 2 + 1]!)}`)
         if (b < 1) {
           const tip = pose(l.curve, (copy + b) / l.curve.repeat)
           seg.push(`${n(tip.x)} ${n(tip.y)}`)
@@ -320,7 +352,9 @@ export function toSvg(art: Art, progress: number, paper: string | null): string 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(left)} ${n(top)} ${n(size)} ${n(size)}">` +
     (defs.length ? `<defs>${defs.join('')}</defs>` : '') +
-    (paper ? `<rect x="${n(left)}" y="${n(top)}" width="${n(size)}" height="${n(size)}" fill="${paper}"/>` : '') +
+    (paper
+      ? `<rect x="${n(left)}" y="${n(top)}" width="${n(size)}" height="${n(size)}" fill="${paper}"/>`
+      : '') +
     `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${paths.join('')}</g></svg>`
   )
 }

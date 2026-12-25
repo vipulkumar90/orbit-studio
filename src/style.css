@@ -13,7 +13,10 @@
   --hit: 38px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: light;
-  font: 500 14px/1.4 'Familjen Grotesk Variable', 'Zen Kaku Gothic New', sans-serif;
+  font:
+    500 14px/1.4 'Familjen Grotesk Variable',
+    'Zen Kaku Gothic New',
+    sans-serif;
 }
 :root[data-theme='dark'] {
   --bg: #1d1e1f;

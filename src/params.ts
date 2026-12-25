@@ -34,7 +34,8 @@ export function nudgeParam(from: Curve, p: Param, share: number): Partial<Curve>
   v = p === 'start' ? v - 360 * Math.round(v / 360) : Math.min(hi, Math.max(lo, v))
   v = Number((Math.round(v / step) * step).toFixed(2))
   if (p === 'petals') return teethFor(v, from.wheel / from.ring)
-  if (p === 'copies') return { repeat: v, ...(v > 1 && !from.twist && !from.shrink && { twist: 3 }) }
+  if (p === 'copies')
+    return { repeat: v, ...(v > 1 && !from.twist && !from.shrink && { twist: 3 }) }
   // Twist and shrink only show between copies, so make some.
   if (p === 'twist' || p === 'shrink') return { [p]: v, ...(from.repeat === 1 && { repeat: 6 }) }
   return { [p]: v }

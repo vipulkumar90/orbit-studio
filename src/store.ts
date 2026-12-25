@@ -65,15 +65,21 @@ const store = {
   },
 }
 
-export const blankArt = (curve: Curve, style: Style): Art => ({ paper: null, layers: [], curve, style })
+export const blankArt = (curve: Curve, style: Style): Art => ({
+  paper: null,
+  layers: [],
+  curve,
+  style,
+})
 
 const saved = parseArt(store.read(KEY))
 const root = typeof document === 'undefined' ? null : document.documentElement
-const calm = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const calm =
+  typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 const first = PRESETS[0]!
 
 let state: State = {
-  art: saved ?? blankArt(first.curve, first.style),
+  art: saved?.art ?? blankArt(first.curve, first.style),
   past: [],
   future: [],
   tool: 'draw',
@@ -142,11 +148,13 @@ export function setProgress(p: number) {
   }
   progressListeners.forEach((fn) => fn(live.progress))
 }
-if (!saved && calm) setProgress(0.35)
+setProgress(saved?.progress ?? (calm ? 0.35 : 0))
 
 // --- Edits and undo ---
 
 let openKey: string | null = null
+/** How things stood before the open run of edits, for `cancelEdit`. */
+let before: { art: Art; past: Art[]; future: Art[]; progress: number } | null = null
 /** Ends the current run of small edits, so the next one gets its own undo step. */
 export const seal = () => {
   openKey = null
@@ -156,6 +164,8 @@ export const seal = () => {
 export function edit(patch: Partial<Art>, key: string | null = null, extra: Partial<State> = {}) {
   const merge = key !== null && key === openKey
   openKey = key
+  if (!merge)
+    before = { art: state.art, past: state.past, future: state.future, progress: live.progress }
   set({
     art: { ...state.art, ...patch },
     past: merge ? state.past : [...state.past, state.art].slice(-UNDO_STEPS),
@@ -167,10 +177,11 @@ export function edit(patch: Partial<Art>, key: string | null = null, extra: Part
 
 /** Takes back the run of edits still open under `key`, as if it never happened. */
 export function cancelEdit(key: string) {
-  const art = state.past.at(-1)
-  if (openKey !== key || !art) return
+  if (openKey !== key || !before) return
   openKey = null
-  set({ art, past: state.past.slice(0, -1) })
+  const { progress, ...rest } = before
+  set(rest)
+  setProgress(progress)
 }
 
 function stopMotion() {
@@ -183,7 +194,7 @@ function travel(from: 'past' | 'future') {
   seal()
   stopMotion()
   // Half-drawn ink is not in the undo list yet, so the first undo lifts it off the paper.
-  if (from === 'past' && live.progress > 0) {
+  if (from === 'past' && inkShown() > 0) {
     set({ playing: false })
     setProgress(0)
     return
@@ -310,7 +321,13 @@ export function loadCurve(curve: Curve, style: Style) {
 export function setMode(mode: Mode) {
   stopMotion()
   const drawing = state.tool === 'draw' || state.tool === 'presets'
-  set({ mode, playing: false, pending: true, hint: mode === 'gesture', tool: drawing ? state.tool : 'draw' })
+  set({
+    mode,
+    playing: false,
+    pending: true,
+    hint: mode === 'gesture',
+    tool: drawing ? state.tool : 'draw',
+  })
 }
 
 const play = () => {
@@ -355,18 +372,24 @@ export function setLang(lang: Lang) {
 // --- Autosave ---
 
 if (typeof window !== 'undefined') {
-  let savedArt = state.art
+  const opening = state.art
+  let last = ''
   let timer = 0
   const save = () => {
-    if (state.art === savedArt) return
-    savedArt = state.art
-    store.write(KEY, JSON.stringify(savedArt))
+    // Someone who only watched the opening has made nothing yet, so they should see it again.
+    if (state.art === opening && state.hint) return
+    const json = JSON.stringify({ ...state.art, progress: live.progress })
+    if (json !== last) store.write(KEY, (last = json))
   }
+  let savedArt = state.art
   subscribe(() => {
     if (state.art === savedArt) return
+    savedArt = state.art
     clearTimeout(timer)
     timer = window.setTimeout(save, 400)
   })
+  // Phones often drop a hidden tab without a pagehide.
+  document.addEventListener('visibilitychange', () => document.hidden && save())
   addEventListener('pagehide', save)
   addEventListener('pointerup', seal)
   addEventListener('keyup', seal)

@@ -124,7 +124,12 @@ export function Swatches(props: {
           onClick={() => props.onChange(c)}
         />
       ))}
-      <label className="swatch custom" data-on={isCustom} title={props.custom} style={isCustom ? { background: value } : undefined}>
+      <label
+        className="swatch custom"
+        data-on={isCustom}
+        title={props.custom}
+        style={isCustom ? { background: value } : undefined}
+      >
         {!isCustom && <Icon name="plus" />}
         <input
           type="color"

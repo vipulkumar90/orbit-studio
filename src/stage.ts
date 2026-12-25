@@ -1,8 +1,34 @@
 import { copyAt, penShare, pose, radii, REACH, turnsOf, wheelStops, type Curve } from './curve'
 import { PAPER, isDark, LIMITS, type Layer, type Place } from './model'
-import { drawGears, drawGrid, drawLayer, inkDistance, layerReach, setPen, sizeHandle, strokeCurve, type Grip } from './paint'
+import {
+  drawGears,
+  drawGrid,
+  drawLayer,
+  inkDistance,
+  layerReach,
+  setPen,
+  sizeHandle,
+  strokeCurve,
+  type Grip,
+} from './paint'
 import { nudgeParam } from './params'
-import { cancelEdit, editCurve, editLayer, editTeeth, get, inkShown, keepInk, live, onProgress, set, setDirection, setProgress, subscribe, type State } from './store'
+import {
+  cancelEdit,
+  editCurve,
+  editLayer,
+  editTeeth,
+  get,
+  inkShown,
+  keepInk,
+  live,
+  onProgress,
+  seal,
+  set,
+  setDirection,
+  setProgress,
+  subscribe,
+  type State,
+} from './store'
 
 const TAU = Math.PI * 2
 /** Paper units that must fit on screen from the centre out, ring included. */
@@ -46,7 +72,8 @@ const isDrawing = (s: State) => s.tool === 'draw' || s.tool === 'presets'
 const wrap = (a: number) => a - TAU * Math.round(a / TAU)
 
 export const paperOf = (s: State) => s.art.paper ?? PAPER[s.theme]
-export const layerOf = (s: State): Layer | undefined => s.art.layers.find((l) => l.id === s.selected)
+export const layerOf = (s: State): Layer | undefined =>
+  s.art.layers.find((l) => l.id === s.selected)
 
 /** Seconds a full drawing takes at normal speed: long curves speed up so none of them drags on. */
 function duration(s: State) {
@@ -84,7 +111,14 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     y: (y - cam!.y - pan.y) / scale(),
   })
   const aim = (c: CanvasRenderingContext2D) =>
-    c.setTransform(scale() * dpr, 0, 0, scale() * dpr, (cam!.x + pan.x) * dpr, (cam!.y + pan.y) * dpr)
+    c.setTransform(
+      scale() * dpr,
+      0,
+      0,
+      scale() * dpr,
+      (cam!.x + pan.x) * dpr,
+      (cam!.y + pan.y) * dpr,
+    )
 
   // --- Drawing ---
 
@@ -92,7 +126,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   let ghostKey: unknown[] = []
   let wetKey: unknown[] = []
   let wetTo = 0
-  const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i])
+  const same = (a: unknown[], b: unknown[]) =>
+    a.length === b.length && a.every((v, i) => v === b[i])
   const wipe = (c: CanvasRenderingContext2D) => {
     c.setTransform(1, 0, 0, 1, 0, 0)
     c.clearRect(0, 0, canvas.width, canvas.height)
@@ -144,7 +179,11 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     aim(ctx)
     ctx.globalAlpha = 0.55 * (1 - t)
     const width = layer.style.width * (1 + ease * 3)
-    drawLayer(ctx, { ...layer, scale: layer.scale * (1 + ease * 0.045), style: { ...layer.style, width, line: 'solid' } })
+    drawLayer(ctx, {
+      ...layer,
+      scale: layer.scale * (1 + ease * 0.045),
+      style: { ...layer.style, width, line: 'solid' },
+    })
     ctx.restore()
   }
 
@@ -201,7 +240,10 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const a = ((l.rot - 90) * Math.PI) / 180
     // Slide the size handle away when the turn handle would cover it.
     const b = Math.abs(wrap(a - Math.PI / 4)) < 0.4 ? Math.PI / 4 + 0.8 : Math.PI / 4
-    const at = (angle: number) => ({ x: l.x + rim * Math.cos(angle), y: l.y + rim * Math.sin(angle) })
+    const at = (angle: number) => ({
+      x: l.x + rim * Math.cos(angle),
+      y: l.y + rim * Math.sin(angle),
+    })
     return { rim, spin: at(a), size: at(b) }
   }
 
@@ -224,9 +266,19 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     aim(ctx)
     if (s.gears && drawing && !resting && s.mode !== 'gesture' && !(s.bare && s.playing)) {
       const { curve, style } = s.art
-      const grip = drag?.kind === 'wheel' || drag?.kind === 'pen' || drag?.kind === 'size' ? drag.kind : hover
+      const grip =
+        drag?.kind === 'wheel' || drag?.kind === 'pen' || drag?.kind === 'size' ? drag.kind : hover
       const handles = s.mode === 'hand' && drag?.kind !== 'wheel' && !live.spin
-      drawGears(ctx, curve, pose(curve, live.progress), paperOf(s), style.ink2 ?? style.ink, 1 / scale(), grip, handles)
+      drawGears(
+        ctx,
+        curve,
+        pose(curve, live.progress),
+        paperOf(s),
+        style.ink2 ?? style.ink,
+        1 / scale(),
+        grip,
+        handles,
+      )
     }
     const picked = layerOf(s)
     if (picked && !drawing) {
@@ -252,7 +304,10 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (s.playing) {
       if (live.hold > 0) {
         live.hold -= dt
-        if (live.hold <= 0) setProgress(s.reverse ? 1 : 0)
+        if (live.hold > 0) return true
+        if (s.loop) setProgress(s.reverse ? 1 : 0)
+        else if (live.progress >= 1) keepInk()
+        else set({ playing: false })
         return true
       }
       setProgress(live.progress + ((s.reverse ? -1 : 1) * dt * s.speed) / duration(s))
@@ -361,12 +416,14 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const along = p.x * Math.cos(angle) + p.y * Math.sin(angle)
     const full = REACH * curve.size
     // Inverse of sizeHandle: which wheel puts the handle under the pointer?
-    const ratio = curve.mode === 'inside' ? (1 - along / full) / 2 : (full / Math.max(1, along) - 1) / 2
+    const ratio =
+      curve.mode === 'inside' ? (1 - along / full) / 2 : (full / Math.max(1, along) - 1) / 2
     const wanted = clamp(ratio * curve.ring, [LIMITS.wheel[0], curve.ring - 1])
     const stops = snap ? wheelStops(curve) : []
-    const wheel = stops.length > 4
-      ? stops.reduce((a, b) => (Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a))
-      : Math.round(wanted)
+    const wheel =
+      stops.length > 4
+        ? stops.reduce((a, b) => (Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a))
+        : Math.round(wanted)
     if (wheel !== curve.wheel) editTeeth({ wheel }, 'wheel')
   }
 
@@ -409,7 +466,11 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
         return { kind: 'rotate', id: picked.id, offset: picked.rot - a }
       }
       if (Math.hypot(p.x - size.x, p.y - size.y) < reach) {
-        return { kind: 'scale', id: picked.id, ratio: picked.scale / Math.hypot(p.x - picked.x, p.y - picked.y) }
+        return {
+          kind: 'scale',
+          id: picked.id,
+          ratio: picked.scale / Math.hypot(p.x - picked.x, p.y - picked.y),
+        }
       }
     }
     // Ink under the pointer wins. Otherwise a drag inside the selected circle still moves it.
@@ -437,9 +498,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     else if (pointers.size === 2) {
       // A second finger means pan or zoom, so take back what the first one just did.
       if (drag?.kind === 'wheel') setProgress(drag.before)
-      if (drag?.kind === 'pen') cancelEdit('pen')
-      if (drag?.kind === 'size') cancelEdit('wheel')
-      if (drag?.kind === 'shape') cancelEdit('shape')
+      else if (drag) cancelEdit(drag.kind === 'size' ? 'wheel' : drag.kind)
       drag = null
       live.spin = 0
     }
@@ -465,10 +524,20 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       if (isDrawing(get()) && get().mode === 'gesture') {
         // Two fingers hold the artwork itself here; the canvas stays put.
         const { curve } = get().art
-        const grow = Math.hypot(at.x - other.x, at.y - other.y) / Math.max(10, Math.hypot(was.x - other.x, was.y - other.y))
-        const turn = wrap(Math.atan2(at.y - other.y, at.x - other.x) - Math.atan2(was.y - other.y, was.x - other.x))
+        const grow =
+          Math.hypot(at.x - other.x, at.y - other.y) /
+          Math.max(10, Math.hypot(was.x - other.x, was.y - other.y))
+        const turn = wrap(
+          Math.atan2(at.y - other.y, at.x - other.x) - Math.atan2(was.y - other.y, was.x - other.x),
+        )
         const start = curve.start + (turn * 180) / Math.PI
-        editCurve({ size: clamp(curve.size * grow, LIMITS.size), start: start - 360 * Math.round(start / 360) }, 'hold')
+        editCurve(
+          {
+            size: clamp(curve.size * grow, LIMITS.size),
+            start: start - 360 * Math.round(start / 360),
+          },
+          'hold',
+        )
         return
       }
       const mid = { x: (at.x + other.x) / 2, y: (at.y + other.y) / 2 }
@@ -543,7 +612,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (!pointers.delete(e.pointerId)) return
     if (drag?.kind === 'wheel') {
       // A pause before letting go means stop, not flick.
-      if (calm.matches || e.type === 'pointercancel' || e.timeStamp - drag.time > 60) live.spin = 0
+      if (calm.matches || e.type !== 'pointerup' || e.timeStamp - drag.time > 60) live.spin = 0
       const s = get()
       const { curve } = s.art
       // With snapping on, a curve that is all but closed clicks shut.
@@ -555,6 +624,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       live.spin = clamp(live.spin, [-limit, limit])
     }
     drag = null
+    seal()
     wake()
   }
 
@@ -591,6 +661,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   canvas.addEventListener('pointermove', move)
   canvas.addEventListener('pointerup', up)
   canvas.addEventListener('pointercancel', up)
+  canvas.addEventListener('lostpointercapture', up)
   canvas.addEventListener('wheel', wheel, { passive: false })
   const unsubscribe = [subscribe(wake), onProgress(wake)]
 
@@ -623,6 +694,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       canvas.removeEventListener('pointermove', move)
       canvas.removeEventListener('pointerup', up)
       canvas.removeEventListener('pointercancel', up)
+      canvas.removeEventListener('lostpointercapture', up)
       canvas.removeEventListener('wheel', wheel)
     },
   }

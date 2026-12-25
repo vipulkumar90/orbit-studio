@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { carryProgress, petalsOf, pose, REACH, teethFor, trace, turnOptions, turnsOf, wheelStops, type Curve } from './curve'
+import {
+  carryProgress,
+  petalsOf,
+  pose,
+  REACH,
+  teethFor,
+  trace,
+  turnOptions,
+  turnsOf,
+  wheelStops,
+  type Curve,
+} from './curve'
 
 const base: Curve = {
-  mode: 'inside', ring: 96, wheel: 36, pen: 0.8, start: 0, repeat: 1, twist: 0, shrink: 0, size: 1, dir: 1,
+  mode: 'inside',
+  ring: 96,
+  wheel: 36,
+  pen: 0.8,
+  start: 0,
+  repeat: 1,
+  twist: 0,
+  shrink: 0,
+  size: 1,
+  dir: 1,
 }
 const cases: Curve[] = [
   base,
@@ -45,7 +65,9 @@ describe('gear curve', () => {
     for (const c of cases) {
       const t = trace(c)
       const pts = t.copies[0]!
-      const rad = Array.from({ length: t.steps }, (_, i) => Math.hypot(pts[i * 2]!, pts[i * 2 + 1]!))
+      const rad = Array.from({ length: t.steps }, (_, i) =>
+        Math.hypot(pts[i * 2]!, pts[i * 2 + 1]!),
+      )
       const tips = rad.filter(
         (v, i) => v >= rad[(i + 1) % t.steps]! && v > rad[(i + t.steps - 1) % t.steps]!,
       )

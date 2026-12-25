@@ -2,8 +2,25 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { parseArt } from './model'
 import { PRESETS, surprise } from './presets'
 import {
-  blankArt, duplicateLayer, editCurve, get, keepInk, live, moveLayer, newArt, redo,
-  removeLayer, seal, set, setProgress, undo, cancelEdit, editTeeth, finish, inkShown, setMode,
+  blankArt,
+  duplicateLayer,
+  editCurve,
+  get,
+  keepInk,
+  live,
+  moveLayer,
+  newArt,
+  redo,
+  removeLayer,
+  seal,
+  set,
+  setProgress,
+  undo,
+  cancelEdit,
+  editTeeth,
+  finish,
+  inkShown,
+  setMode,
 } from './store'
 
 const { curve, style } = PRESETS[0]!
@@ -11,7 +28,14 @@ const { curve, style } = PRESETS[0]!
 beforeEach(() => {
   setProgress(0)
   seal()
-  set({ art: blankArt(curve, style), past: [], future: [], selected: null, notice: null, mode: 'hand' })
+  set({
+    art: blankArt(curve, style),
+    past: [],
+    future: [],
+    selected: null,
+    notice: null,
+    mode: 'hand',
+  })
 })
 
 const drawOne = (extent = 1) => {
@@ -52,11 +76,24 @@ describe('studio', () => {
   })
 
   it('takes back an edit a second finger interrupts', () => {
+    editCurve({ pen: 0.5 })
+    undo()
+    setProgress(0.35)
     editTeeth({ wheel: 48 }, 'wheel')
     editTeeth({ wheel: 50 }, 'wheel')
     cancelEdit('wheel')
     expect(get().art.curve).toBe(curve)
     expect(get().past).toHaveLength(0)
+    expect(get().future).toHaveLength(1)
+    expect(live.progress).toBe(0.35)
+  })
+
+  it('undoes gesture edits even with hand-drawn ink waiting', () => {
+    setProgress(0.4)
+    setMode('gesture')
+    editCurve({ pen: 0.3 }, 'shape')
+    undo()
+    expect(get().art.curve.pen).toBe(curve.pen)
   })
 
   it('never treats the gesture preview as ink', () => {
@@ -96,14 +133,19 @@ describe('studio', () => {
 describe('saved work', () => {
   it('survives a round trip', () => {
     drawOne()
-    expect(parseArt(JSON.stringify(get().art))).toEqual(get().art)
+    const json = JSON.stringify({ ...get().art, progress: 0.4 })
+    expect(parseArt(json)).toEqual({ art: get().art, progress: 0.4 })
   })
 
   it('rejects damaged files', () => {
     drawOne()
     const art = get().art
     const bad = [
-      null, '', '{', '[]', '{}',
+      null,
+      '',
+      '{',
+      '[]',
+      '{}',
       JSON.stringify({ ...art, paper: 'red' }),
       JSON.stringify({ ...art, curve: { ...art.curve, wheel: 200 } }),
       JSON.stringify({ ...art, curve: { ...art.curve, repeat: 1e9 } }),

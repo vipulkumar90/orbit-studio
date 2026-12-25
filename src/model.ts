@@ -37,15 +37,40 @@ export interface Art {
 
 export const PAPER = { light: '#ECEAE4', dark: '#1D1E1F' }
 export const PAPERS = [
-  '#ECEAE4', '#FBFAF7', '#E6D3CF', '#CFD9CC', '#C6D5DD', '#26364B', '#20342D', '#1D1E1F',
+  '#ECEAE4',
+  '#FBFAF7',
+  '#E6D3CF',
+  '#CFD9CC',
+  '#C6D5DD',
+  '#26364B',
+  '#20342D',
+  '#1D1E1F',
 ]
 export const INKS = [
-  '#26282B', '#6B7580', '#F2EFE8', '#D9A520', '#E5813A', '#D8432B',
-  '#E0718C', '#8A3A68', '#4453C4', '#1F7DB0', '#2A8C7E', '#6E8B3D',
+  '#26282B',
+  '#6B7580',
+  '#F2EFE8',
+  '#D9A520',
+  '#E5813A',
+  '#D8432B',
+  '#E0718C',
+  '#8A3A68',
+  '#4453C4',
+  '#1F7DB0',
+  '#2A8C7E',
+  '#6E8B3D',
 ]
 export const LIMITS = {
-  ring: [24, 160], wheel: [6, 160], pen: [0.05, 1], start: [-180, 180], repeat: [1, 24],
-  twist: [0, 60], shrink: [0, 0.9], size: [0.3, 1.3], width: [0.4, 12], scale: [0.1, 4],
+  ring: [24, 160],
+  wheel: [6, 160],
+  pen: [0.05, 1],
+  start: [-180, 180],
+  repeat: [1, 24],
+  twist: [0, 60],
+  shrink: [0, 0.9],
+  size: [0.3, 1.3],
+  width: [0.4, 12],
+  scale: [0.1, 4],
 } as const
 
 /** Longest piece a saved file may hold. Past this, redraws get slow on phones. */
@@ -109,14 +134,18 @@ function isLayer(v: unknown): v is Layer {
 }
 
 /** Reads saved work. Anything damaged gives null, so the app opens fresh instead of crashing. */
-export function parseArt(json: string | null): Art | null {
+export function parseArt(json: string | null): { art: Art; progress: number } | null {
   if (!json) return null
   try {
     const v: unknown = JSON.parse(json)
     if (!isRaw(v) || !Array.isArray(v.layers) || v.layers.length > MAX_LAYERS) return null
     if (!(v.paper === null || isHex(v.paper)) || !isCurve(v.curve) || !isStyle(v.style)) return null
     if (!v.layers.every(isLayer)) return null
-    return v as unknown as Art
+    const { paper, layers, curve, style } = v as unknown as Art
+    return {
+      art: { paper, layers, curve, style },
+      progress: within(v.progress, [0, 1]) ? v.progress : 0,
+    }
   } catch {
     return null
   }
