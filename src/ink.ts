@@ -35,8 +35,8 @@ const PASSES: Record<Material, Pass[]> = {
   neon: [
     { width: 4.2, alpha: 0.09 },
     { width: 2.3, alpha: 0.2 },
-    { width: 1, alpha: 1, tone: 0.12 },
-    { width: 0.4, alpha: 0.95, tone: 0.82 },
+    { width: 1, alpha: 1 },
+    { width: 0.34, alpha: 0.9, tone: 0.68 },
   ],
   metal: [
     { width: 1.1, alpha: 1, tone: -0.5 },
@@ -44,10 +44,10 @@ const PASSES: Record<Material, Pass[]> = {
     { width: 0.26, alpha: 0.95, tone: 0.72, light: 0.24 },
   ],
   water: [
-    { width: 2.8, alpha: 0.2, sway: 0.4 },
-    { width: 1.5, alpha: 0.2, side: 0.2, sway: 0.5 },
-    { width: 0.24, alpha: 0.42, tone: -0.12, side: 1.32, sway: 0.4 },
-    { width: 0.24, alpha: 0.42, tone: -0.12, side: -1.32, sway: 0.4 },
+    { width: 2.8, alpha: 0.24, sway: 0.22 },
+    { width: 1.5, alpha: 0.22, side: 0.2, sway: 0.4 },
+    { width: 0.24, alpha: 0.42, tone: -0.12, side: 1.32, sway: 0.22 },
+    { width: 0.24, alpha: 0.42, tone: -0.12, side: -1.32, sway: 0.22 },
   ],
   silk: [
     { width: 0.26, alpha: 0.95, tone: -0.22, side: -0.48, sway: 0.16 },

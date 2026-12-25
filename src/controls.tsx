@@ -38,6 +38,16 @@ export function IconButton(props: {
   )
 }
 
+/** A value once it stops changing. Little pictures use it, so a moving slider never waits for them. */
+export function useSettled<T>(value: T): T {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), 120)
+    return () => clearTimeout(timer)
+  }, [value])
+  return settled
+}
+
 export const fill = (value: number, min: number, max: number) =>
   ({ '--p': `${((value - min) / (max - min || 1)) * 100}%` }) as CSSProperties
 
@@ -112,7 +122,7 @@ export function Pictures(props: {
           aria-pressed={Math.abs(o.value - props.value) < 0.005}
           onClick={() => props.onChange(o.value)}
         >
-          <Thumb curve={o.curve} style={props.style} pixels={96} />
+          <Thumb curve={o.curve} style={props.style} />
         </button>
       ))}
     </div>
@@ -169,14 +179,21 @@ export function Dial(props: {
   )
 }
 
+/** Matches a picture to the pixels it covers on screen. Scaled canvases break thin lines into dots. */
+function fit(canvas: HTMLCanvasElement) {
+  const { width, height } = canvas.getBoundingClientRect()
+  canvas.width = Math.round((width || 64) * devicePixelRatio)
+  canvas.height = Math.round((height || 64) * devicePixelRatio)
+}
+
 export function Sample({ style, paper }: { style: Style; paper: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
-    if (ref.current) drawSample(ref.current, style)
+    if (!ref.current) return
+    fit(ref.current)
+    drawSample(ref.current, style)
   })
-  return (
-    <canvas ref={ref} width={216} height={132} style={{ background: paper }} aria-hidden="true" />
-  )
+  return <canvas ref={ref} style={{ background: paper }} aria-hidden="true" />
 }
 
 export function Segmented<T extends string | number>(props: {
@@ -259,13 +276,15 @@ export function Swatches(props: {
   )
 }
 
-export function Thumb(props: { curve: Curve; style: Style; extent?: number; pixels?: number }) {
-  const { curve, style, extent, pixels = 176 } = props
+export function Thumb(props: { curve: Curve; style: Style; extent?: number }) {
+  const { curve, style, extent } = props
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
-    if (ref.current) drawThumb(ref.current, curve, style, extent)
+    if (!ref.current) return
+    fit(ref.current)
+    drawThumb(ref.current, curve, style, extent)
   }, [curve, style, extent])
-  return <canvas ref={ref} width={pixels} height={pixels} className="thumb" aria-hidden="true" />
+  return <canvas ref={ref} className="thumb" aria-hidden="true" />
 }
 
 export function Menu(props: {

@@ -274,7 +274,9 @@ label:has(input.sr-only:focus-visible) {
   right: 12px;
   width: 288px;
   max-height: calc(100% - 76px);
-  overflow-y: auto;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 25%, transparent) transparent;
   padding: 14px 16px 16px;
 }
 .stack {
@@ -400,7 +402,7 @@ input[type='range']:active::-webkit-slider-thumb {
   display: grid;
   place-items: center;
   min-height: 30px;
-  padding: 0 12px;
+  padding: 0 8px;
   border-radius: 5px;
   color: var(--muted);
   white-space: nowrap;
@@ -581,7 +583,7 @@ input[type='range']:active::-webkit-slider-thumb {
 .materials canvas {
   display: block;
   width: 100%;
-  height: auto;
+  aspect-ratio: 5 / 3;
   margin-bottom: 3px;
   border-radius: var(--radius);
   border: 1px solid var(--hair);

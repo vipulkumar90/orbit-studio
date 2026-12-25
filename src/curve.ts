@@ -83,7 +83,7 @@ export function teethFor(petals: number, ratio: number): { ring: number; wheel: 
 }
 
 /** Ring radius times this is the reach of a full nested wheel. */
-const NEST = 0.35
+const NEST = 1.2
 
 /** The toy's full reach divided by its ring radius. */
 export const spanOf = (c: Curve, ratio = c.wheel / c.ring) =>
@@ -162,8 +162,9 @@ function poseAt(c: Curve, copy: number, frac: number): Pose {
   const hx = cx + d * Math.cos(spin)
   const hy = cy + d * Math.sin(spin)
   const arm = c.nest * NEST * R
+  // It starts pointing back at the centre, which lets it and the pen wave pull the same way.
   const turn =
-    base + a + (c.dir * frac * TAU * petalsOf(c) * c.nestSpeed + (c.phase * Math.PI) / 180)
+    base + a + Math.PI + c.dir * frac * TAU * petalsOf(c) * c.nestSpeed + (c.phase * Math.PI) / 180
   const x = hx + arm * Math.cos(turn)
   const y = hy + arm * Math.sin(turn)
   return { base, R, r, cx, cy, spin, d, hx, hy, x, y }

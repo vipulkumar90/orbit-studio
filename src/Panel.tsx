@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { gcd, petalsOf, teethFor, turnOptions, turnsOf, type Curve } from './curve'
 import { useText } from './i18n'
 import {
@@ -47,6 +47,7 @@ import {
   Swatches,
   Switch,
   Thumb,
+  useSettled,
 } from './controls'
 import { Icon } from './icons'
 
@@ -74,10 +75,25 @@ function ShapeTab({ target }: { target: Target }) {
   const t = useText()
   const lang = useStore((s) => s.lang)
   const { curve, onCurve, onTeeth, onShape } = target
-  // The pictures follow a beat behind, so a slider never waits for them.
-  const seen = useDeferredValue(curve)
-  const style = useDeferredValue(target.style)
-  const ratio = seen.wheel / seen.ring
+  const seen = useSettled(curve)
+  const style = useSettled(target.style)
+  // Kept between renders: a new object here would redraw its picture on every slider step.
+  const pictures = useMemo(
+    () => ({
+      petals: PETALS.map((n) => ({
+        value: n,
+        label: String(n),
+        curve: { ...seen, ...teethFor(n, seen.wheel / seen.ring) },
+      })),
+      copies: COPIES.map((n, i) => ({
+        value: n,
+        label: String(i + 1),
+        curve: { ...seen, ...copiesFor(seen, n) },
+      })),
+      depths: DEPTHS.map((pen) => ({ value: pen, label: pct(pen), curve: { ...seen, pen } })),
+    }),
+    [seen],
+  )
   return (
     <>
       <ul className="presets shapes">
@@ -95,29 +111,21 @@ function ShapeTab({ target }: { target: Target }) {
         value={petalsOf(curve)}
         shown={String(petalsOf(curve))}
         style={style}
-        options={PETALS.map((n) => ({
-          value: n,
-          label: String(n),
-          curve: { ...seen, ...teethFor(n, ratio) },
-        }))}
+        options={pictures.petals}
         onChange={(n) => onTeeth(teethFor(n, curve.wheel / curve.ring), 'petals')}
       />
       <Pictures
         label={t.complexity}
         value={curve.repeat}
         style={style}
-        options={COPIES.map((n, i) => ({
-          value: n,
-          label: String(i + 1),
-          curve: { ...seen, ...copiesFor(seen, n) },
-        }))}
+        options={pictures.copies}
         onChange={(n) => onCurve(copiesFor(curve, n))}
       />
       <Pictures
         label={t.depth}
         value={curve.pen}
         style={style}
-        options={DEPTHS.map((pen) => ({ value: pen, label: pct(pen), curve: { ...seen, pen } }))}
+        options={pictures.depths}
         onChange={(pen) => onCurve({ pen })}
       />
       <div className="turn-size">
@@ -488,7 +496,7 @@ function Background() {
 
 function LineTab({ target: { style, onStyle } }: { target: Target }) {
   const t = useText()
-  const seen = useDeferredValue(style)
+  const seen = useSettled(style)
   const paper = useStore((s) => paperOf(s))
   return (
     <>

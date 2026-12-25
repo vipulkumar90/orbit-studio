@@ -421,12 +421,12 @@ export function drawThumb(canvas: HTMLCanvasElement, curve: Curve, style: Style,
   const k = size / 2 / (REACH * 1.06)
   ctx.setTransform(k, 0, 0, k, size / 2, size / 2)
   // Thin the ink a little less than the shrink factor, or fine curves vanish.
-  const width = Math.max(style.width, 0.55 / k)
+  const width = Math.max(style.width, 0.9 / k)
   // Fine strands are lost at this size, so small pictures use plain ink in the same colours.
   strokeCurve(ctx, curve, { ...style, width, line: 'solid', material: 'ink' }, extent)
 }
 
-const SAMPLE: Curve = { ...PLAIN, ring: 60, wheel: 20, pen: 1 }
+const SAMPLE: Curve = { ...PLAIN, ring: 60, wheel: 24, pen: 0.8 }
 
 /** A close look at one material: a corner of a loop, big enough to see the strands. */
 export function drawSample(canvas: HTMLCanvasElement, style: Style) {
@@ -434,7 +434,7 @@ export function drawSample(canvas: HTMLCanvasElement, style: Style) {
   if (!ctx) return
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-  const k = canvas.width / 300
-  ctx.setTransform(k, 0, 0, k, canvas.width / 2, k * 330)
+  const k = canvas.width / 330
+  ctx.setTransform(k, 0, 0, k, canvas.width / 2, k * 425)
   strokeCurve(ctx, SAMPLE, { ...style, width: 13, line: 'solid' })
 }

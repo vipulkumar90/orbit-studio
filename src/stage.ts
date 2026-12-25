@@ -39,6 +39,7 @@ const INTRO_STOP = 0.35
 /** Pixels of dragging that cover a setting's whole range in gesture mode. */
 const GESTURE_SPAN = 700
 const PULSE_MS = 700
+const SETTLE_MS = 140
 /** How long the preview stays strong after a change. */
 const SHOW_MS = 1300
 
@@ -127,6 +128,13 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   // --- Drawing ---
 
   let baseKey: unknown[] = []
+  let baseView: number[] = []
+  /** Milliseconds the last full redraw of the layers took. */
+  let baseCost = 0
+  let lastView: number[] = []
+  let moved = -Infinity
+  /** The layers on screen are a moved picture and still need a sharp redraw. */
+  let settling = false
   let ghostKey: unknown[] = []
   let wetKey: unknown[] = []
   let wetTo = 0
@@ -137,13 +145,35 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     c.clearRect(0, 0, canvas.width, canvas.height)
   }
 
-  /** Paper, grid and finished layers. Redrawn only when one of them changes. */
+  /**
+   * Paper, grid and finished layers. Redrawn only when one of them changes. When that is slow and
+   * only the view moves, the last picture is moved instead and redrawn once the view rests.
+   */
   function paintBase(s: State, view: number[]) {
     const layers = live.replay === null ? s.art.layers : null
     const paper = paperOf(s)
-    const key = [paper, s.art.clear, layers, s.grid, ...view]
-    if (same(key, baseKey)) return
+    const key = [paper, s.art.clear, layers, s.grid, canvas.width, canvas.height]
+    const now = performance.now()
+    if (!same(view, lastView)) moved = now
+    lastView = view
+    settling = false
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    if (same(key, baseKey)) {
+      if (same(view, baseView)) return void ctx.drawImage(base, 0, 0)
+      if (baseCost > 8 && now - moved < SETTLE_MS) {
+        const [x, y, k] = view as [number, number, number]
+        const [x0, y0, k0] = baseView as [number, number, number]
+        const f = k / k0
+        ctx.fillStyle = paper
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.setTransform(f, 0, 0, f, (x - x0 * f) * dpr, (y - y0 * f) * dpr)
+        ctx.drawImage(base, 0, 0)
+        settling = true
+        return
+      }
+    }
     baseKey = key
+    baseView = view
     baseCtx.setTransform(1, 0, 0, 1, 0, 0)
     baseCtx.fillStyle = paper
     baseCtx.fillRect(0, 0, base.width, base.height)
@@ -160,6 +190,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     // shortcut: every visible layer is restroked while one is being dragged; give the dragged layer
     // its own canvas if big artworks start to stutter.
     layers?.forEach((l) => l.visible && drawLayer(baseCtx, l))
+    ctx.drawImage(base, 0, 0)
+    baseCost = performance.now() - now
   }
 
   /** The finished curve, faint. It has its own canvas so shape changes never restroke the layers. */
@@ -279,7 +311,6 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     const view = [cam!.x + pan.x, cam!.y + pan.y, scale(), canvas.width, canvas.height]
     paintBase(s, view)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.drawImage(base, 0, 0)
     if (live.replay !== null) return paintReplay(s)
     const drawing = isDrawing(s)
     // Focus mode clears the toy away once nothing is being drawn.
@@ -380,6 +411,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     busy = advance(dt, get()) || live.closed !== null || busy
     if (now - live.touched < SHOW_MS + 400) busy = true
     paint()
+    busy ||= settling
     last = busy ? now : 0
     if (busy) wake()
   }
