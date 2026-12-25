@@ -451,7 +451,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (s.mode !== 'hand' || !s.gears) return null
     const at = pose(s.art.curve, live.progress)
     const handle = sizeHandle(s.art.curve, at)
-    const pen = Math.hypot(p.x - at.hx, p.y - at.hy) * scale()
+    const pen = Math.hypot(p.x - at.x, p.y - at.y) * scale()
     const size = Math.hypot(p.x - handle.x, p.y - handle.y) * scale()
     if (Math.min(pen, size) > near) return null
     return pen <= size ? 'pen' : 'size'

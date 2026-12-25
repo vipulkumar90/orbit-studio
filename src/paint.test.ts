@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { trace } from './curve'
+import { PLAIN, pose, trace } from './curve'
 import { HOME } from './model'
 import { inkDistance, toSvg } from './paint'
 import { MATERIALS, type Style } from './model'
@@ -32,6 +32,19 @@ it('exports only visible layers and drawn ink', () => {
   expect(count(toSvg(art, 0.5, null))).toBe(2)
   expect(toSvg(art, 0, null)).not.toContain('<rect')
   expect(toSvg(art, 0, '#ffffff')).toContain('fill="#ffffff"')
+})
+
+it('keeps the pen, the ink and the selectable line together on a curve with few points', () => {
+  const c = { ...PLAIN, ring: 96, wheel: 24, pen: 0.8, points: 1 }
+  const tip = pose(c, 0.125)
+  let end = [0, 0]
+  walk(c, { width: 1, alpha: 1 }, 2, 0, 0.125, (x, y) => (end = [x, y]))
+  expect(end[0]).toBeCloseTo(tip.x, 2)
+  expect(end[1]).toBeCloseTo(tip.y, 2)
+  const half = { ...HOME, id: 'b', curve: c, style, extent: 0.125, visible: true }
+  expect(inkDistance(half, tip.x, tip.y)).toBeLessThan(0.1)
+  const beyond = pose(c, 0.25)
+  expect(inkDistance(half, beyond.x, beyond.y)).toBeGreaterThan(50)
 })
 
 it('draws a line in stages exactly as in one go', () => {

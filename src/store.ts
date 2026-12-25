@@ -95,7 +95,7 @@ const saved = parseArt(store.read(KEY))
 /** Reopening a finished piece picks up where it was: its last curve is still the one being adjusted. */
 const resting = (() => {
   const top = saved?.art.layers.at(-1)
-  if (!saved || !top || saved.progress > 0 || top.extent < 1) return false
+  if (!saved || !top || saved.pending || saved.progress > 0 || top.extent < 1) return false
   const { curve, style } = saved.art
   if (JSON.stringify([top.curve, top.style]) !== JSON.stringify([curve, style])) return false
   Object.assign(saved.art, { curve: top.curve, style: top.style })
@@ -486,7 +486,11 @@ if (typeof window !== 'undefined') {
   const save = () => {
     // Someone who only watched the opening has made nothing yet, so they should see it again.
     if (state.art === opening && state.hint) return
-    const json = JSON.stringify({ ...state.art, progress: live.progress })
+    const json = JSON.stringify({
+      ...state.art,
+      progress: live.progress,
+      pending: state.pending,
+    })
     if (json !== last) store.write(KEY, (last = json))
   }
   let savedArt = state.art

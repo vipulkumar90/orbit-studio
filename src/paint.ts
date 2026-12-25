@@ -100,14 +100,14 @@ export function inkDistance(l: Layer, x: number, y: number): number {
   const { steps, copies } = trace(l.curve)
   let best = Infinity
   copies.forEach((pts, copy) => {
-    const last = Math.floor(Math.min(1, l.extent * l.curve.repeat - copy) * steps)
+    const last = Math.min(1, l.extent * l.curve.repeat - copy) * steps
     for (let i = 0; i < last; i++) {
       const ax = pts[i * 2]!
       const ay = pts[i * 2 + 1]!
       const bx = pts[i * 2 + 2]! - ax
       const by = pts[i * 2 + 3]! - ay
       const t = ((px - ax) * bx + (py - ay) * by) / (bx * bx + by * by || 1)
-      const near = Math.min(1, Math.max(0, t))
+      const near = Math.min(1, last - i, Math.max(0, t))
       best = Math.min(best, Math.hypot(ax + bx * near - px, ay + by * near - py))
     }
   })

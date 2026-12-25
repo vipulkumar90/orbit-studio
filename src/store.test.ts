@@ -241,6 +241,15 @@ describe('palettes', () => {
     ])
   })
 
+  it('ignores locks on colours that are gone', () => {
+    const locked = [false, false, false, false, false, true]
+    expect(adopt(['#010101', '#020202'], locked, ['#aaaaaa', '#bbbbbb', '#cccccc'])).toEqual([
+      '#aaaaaa',
+      '#bbbbbb',
+      '#cccccc',
+    ])
+  })
+
   it('drops damaged saved palettes', () => {
     expect(parseOwn('[["#112233"],["red"],5]')).toEqual([['#112233']])
     expect(parseOwn('nope')).toEqual([])
@@ -273,7 +282,7 @@ describe('saved work', () => {
   it('survives a round trip', () => {
     drawOne()
     const json = JSON.stringify({ ...get().art, progress: 0.4 })
-    expect(parseArt(json)).toEqual({ art: get().art, progress: 0.4 })
+    expect(parseArt(json)).toEqual({ art: get().art, progress: 0.4, pending: null })
   })
 
   it('rejects damaged files', () => {

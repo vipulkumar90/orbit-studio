@@ -173,7 +173,15 @@ function poseAt(c: Curve, copy: number, frac: number): Pose {
 /** Where everything is at `progress` (0 to 1) through the whole drawing. Everything visible uses this. */
 export function pose(c: Curve, progress: number): Pose {
   const { copy, frac } = copyAt(c, progress)
-  return poseAt(c, copy, frac)
+  const at = poseAt(c, copy, frac)
+  if (!c.points) return at
+  // With few points the ink runs straight between them, so the pen does too.
+  const steps = petalsOf(c) * c.points
+  const i = Math.min(steps - 1, Math.floor(frac * steps))
+  const a = poseAt(c, copy, i / steps)
+  const b = poseAt(c, copy, (i + 1) / steps)
+  const f = frac * steps - i
+  return { ...at, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
 }
 
 export interface Trace {

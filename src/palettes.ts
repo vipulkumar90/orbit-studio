@@ -71,8 +71,10 @@ export function shuffle(colors: string[], locked: boolean[]): string[] {
 
 /** Fits new colours around the locked ones. */
 export const adopt = (colors: string[], locked: boolean[], next: string[]): string[] =>
-  Array.from({ length: Math.max(next.length, locked.lastIndexOf(true) + 1) }, (_, i) =>
-    locked[i] ? colors[i]! : next[i % next.length]!,
+  // A lock can outlive its colour when a preset with fewer colours is loaded, so only real ones count.
+  Array.from(
+    { length: Math.max(next.length, colors.findLastIndex((_, i) => locked[i]) + 1) },
+    (_, i) => (locked[i] && colors[i]) || next[i % next.length]!,
   ).slice(0, MAX_COLORS)
 
 export const MAX_OWN = 24

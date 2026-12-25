@@ -185,7 +185,9 @@ function isLayer(v: unknown): v is Layer {
 }
 
 /** Reads saved work. Anything damaged gives null, so the app opens fresh instead of crashing. */
-export function parseArt(json: string | null): { art: Art; progress: number } | null {
+export function parseArt(
+  json: string | null,
+): { art: Art; progress: number; pending: boolean | null } | null {
   if (!json) return null
   try {
     const v = update(JSON.parse(json))
@@ -197,6 +199,8 @@ export function parseArt(json: string | null): { art: Art; progress: number } | 
     return {
       art: { paper, clear: v.clear === true, layers, curve, style },
       progress: within(v.progress, [0, 1]) ? v.progress : 0,
+      // null for drawings saved before this was stored
+      pending: typeof v.pending === 'boolean' ? v.pending : null,
     }
   } catch {
     return null
